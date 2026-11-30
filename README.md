@@ -57,11 +57,12 @@ works is left as it is. So is a dead one that Claude Code keeps for a single pro
 Claude Desktop while it is open; the run says what to do about those. Windows does not do this yet
 ([#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184)).
 
-### Sign in to the two Google servers
+### Sign in to the CSA servers
 
-Setup installs and registers them, but it deliberately does not sign you in. **Until you do, they
-do not work** — and if you use the command line, this is the step to run. In a terminal, macOS or
-Windows:
+Setup installs and registers them, but it deliberately does not sign you in. **Until you do, the
+Google and Zendesk servers do not work.** The easy way is in Claude Code: say "sign me in to
+Gmail" (or Google Workspace, or Zendesk) and follow the link. From a terminal instead, macOS or
+Windows, run each of these on its own:
 
 ```bash
 csa-google-workspace-mcp login      # Drive, Docs, Sheets, Slides
@@ -72,6 +73,24 @@ Each opens a browser. Read the consent screen rather than clicking through it: t
 be **CSA Google Drive-Docs MCP** or **CSA Google Gmail-Calendar MCP**. If you signed in before
 September 2026, run `csa-google-workspace-mcp login --force` once, because the sign-in moved to a
 new Google Cloud project. Details in [`docs/mcp-servers.md`](docs/mcp-servers.md#signing-in).
+
+**Zendesk** signs in with `csa-zendesk auth login`, but typed on its own that fails with
+`CSA_ZENDESK_SUBDOMAIN is not set`: the server gets its settings from its registration, which a
+terminal never sees. So the command carries them. Neither is a secret: one is the
+`cloudsecurityalliance.zendesk.com` subdomain, the other the OAuth client's public identifier.
+
+```bash
+# macOS
+CSA_ZENDESK_SUBDOMAIN=cloudsecurityalliance CSA_ZENDESK_MCP_SERVER_IDENTIFIER=csa-zendesk csa-zendesk auth login
+```
+
+```powershell
+# Windows
+$env:CSA_ZENDESK_SUBDOMAIN='cloudsecurityalliance'; $env:CSA_ZENDESK_MCP_SERVER_IDENTIFIER='csa-zendesk'; csa-zendesk auth login
+```
+
+**Skilljar** has no sign-in. It runs on a credential that has to be issued to you; ask Claude Code
+to run Skilljar's `check_access` to see what it has and what is missing.
 
 The installer also detects tools installed the wrong way — Claude Code via Homebrew or npm, for
 instance — and migrates them to the correct installer, preserving settings.
@@ -159,8 +178,8 @@ Four kinds of item show up:
    invisible to it until then.
 2. **Sign in.** Three of the four servers can do this *in the conversation* — just say
    "sign me in to Gmail" in Claude Code and follow the link. A terminal command is listed as the
-   fallback; for the two Google servers it is the pair under
-   [Sign in to the two Google servers](#sign-in-to-the-two-google-servers).
+   fallback, and the same commands are under
+   [Sign in to the CSA servers](#sign-in-to-the-csa-servers).
 3. **Something only another person can do** — for example, Skilljar needs a credential issued to
    you.
 4. **A CSA server registration it left alone** (macOS) — for example a dead one Claude Code
