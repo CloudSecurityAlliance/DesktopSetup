@@ -55,7 +55,9 @@ upgraded away the Python under a developer's copy of a server), the plan says so
 agree the run points it at the standard install instead, keeping every setting. One that still
 works is left as it is. So is a dead one that Claude Code keeps for a single project, or one in
 Claude Desktop while it is open; the run says what to do about those. Windows does not do this yet
-([#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184)).
+([#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184)). Before each change the
+run copies the config to `.bak-<stamp>` beside it, and **those copies hold the config's
+secrets**: the three newest are kept, so delete them once you are happy.
 
 ### Sign in to the two Google servers
 
@@ -447,83 +449,6 @@ Known credential shapes (tokens, client secrets, bearer headers, refresh tokens)
 with `<redacted>` before anything is written, the CSA OAuth client is never captured at all, and
 the snapshot records *key names* rather than values. That is a safety net, not a guarantee:
 **read the file before you send it to anyone.** The first line of every log says the same.
-
----
-
-## Retired: MCP token setup (macOS)
-
-`macos-mcp-setup.sh` discovered Airtable and GitHub personal access tokens and wrote them into
-the Claude Code, Codex and Gemini configs. It is **retired** — those services are now reachable
-as hosted connectors over OAuth, with no long-lived token stored on disk. The script is kept in
-[`archives/`](archives/) for reference.
-
-**If you ran it, you may still have tokens on disk.** Look for `airtable` or `github` MCP entries
-carrying a bearer token in `~/.claude.json`, `~/.codex/config.toml` and `~/.gemini/settings.json`,
-remove any you no longer use, then revoke the token at the service. Nothing removes them for you.
-
----
-
-## Repository contents
-
-### Project documents
-
-The CINO standard file set. Written after reading the repository rather than from a template, and
-where something does not apply it says so and says why — per
-[`a-standard-file-filled-from-the-template-is-worse-than-a-missing-one`](https://github.com/CloudSecurityAlliance-Internal/CINO-Engineering/blob/main/insights/a-standard-file-filled-from-the-template-is-worse-than-a-missing-one.md).
-
-- **[`ENGINEERING.md`](ENGINEERING.md)** — **start here if you are changing anything.** The
-  repository's facts: the ten scripts, why `main` is the release, the PowerShell 5.1 behaviour
-  the wrappers exist for, the parity contract, the guard layer
-- **[`BUSINESS-CASE.md`](BUSINESS-CASE.md)** — why this exists: moving the question from *can the
-  AI do this* to *should we*
-- **[`GOALS.md`](GOALS.md)** — what success looks like, read off this repository's record with
-  the evidence linked inline
-- **[`RACI.md`](RACI.md)** — who is accountable, and the bus factor of one
-- **[`DECISIONS-ADR.md`](DECISIONS-ADR.md)** — six local technical decisions and what each
-  rejected
-- **[`FRICTION.md`](FRICTION.md)** — work that is harder than it should be, for a human or an AI
-- **[`WAITING-FOR.md`](WAITING-FOR.md)** — blocked work, each entry with an observable trigger
-- **[`TODO.md`](TODO.md)** — open work, one line per item
-- **[`OPERATIONAL-RESOURCES.md`](OPERATIONAL-RESOURCES.md)** — no running service; the runtime
-  dependencies that exist anyway, two of them CSA's own
-- **[`BACKUP-RESOURCES.md`](BACKUP-RESOURCES.md)** — no state of our own; the backups these
-  scripts write onto *user* machines, and the retention gap
-- **[`AGENTS.md`](AGENTS.md)** — the rules every AI coding agent follows, pointing at
-  `ENGINEERING.md`; `CLAUDE.md` and `GEMINI.md` are one-line pointers to it
-
-### `scripts/`
-
-Ten scripts, five macOS/Windows pairs — each self-contained and idempotent.
-
-- **`macos-ai-tools.sh`** / **`windows-ai-tools.ps1`** — the AI layer: desktop apps, coding CLIs,
-  plugins, and every CSA MCP server
-- **`macos-work-tools.sh`** / **`windows-work-tools.ps1`** — core work apps plus an optional dev
-  profile
-- **`macos-update.sh`** / **`windows-update.ps1`** — update everything, with a version snapshot
-  first
-- **`macos-plugins.sh`** / **`windows-plugins.ps1`** — CSA plugins **and MCP servers** only; the
-  fast path
-- **`clone-and-claude.sh`** / **`clone-and-claude.ps1`** — clone a CSA repo and start Claude Code
-- **`csa-claude-connectors.py`** — disable chosen claude.ai connectors so the CSA Google MCP
-  servers are used instead. Report-only unless `--apply`. Each file it changes is copied to
-  `.bak-<stamp>` first, and **those copies hold your Claude credentials** — the three most
-  recent of each are kept, so delete them once you are happy (#143)
-- **`csa-mcp-registrations.py`** — finds every registration of the four CSA MCP servers in
-  Claude Code, Claude Desktop, Codex and Gemini, and re-points a dead one at the standard install,
-  keeping every setting. The macOS scripts fetch and run it; Windows does not yet (#184). Before
-  each change it copies the config to `.bak-<stamp>`, under the same name and three-copy limit
-  as `csa-claude-connectors.py`, and **those copies hold the config's secrets**
-- **`csa-plugins.txt`** / **`csa-plugins-internal.txt`** — the plugin lists, fetched at runtime
-
-### `tools/` and `tests/`
-
-Fourteen repo-specific checks and twenty-one test files. **`./tools/check-all.sh` mirrors CI exactly** —
-run it before opening a pull request. See [`ENGINEERING.md`](ENGINEERING.md) for what it proves
-and what it does not.
-
-### `docs/` and `archives/`
-
-Design notes, the weekly source-sweep runbook, and previous script versions for reference.
 
 ---
 
