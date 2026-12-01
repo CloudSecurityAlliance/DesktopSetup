@@ -76,20 +76,19 @@ be **CSA Google Drive-Docs MCP** or **CSA Google Gmail-Calendar MCP**. If you si
 September 2026, run `csa-google-workspace-mcp login --force` once, because the sign-in moved to a
 new Google Cloud project. Details in [`docs/mcp-servers.md`](docs/mcp-servers.md#signing-in).
 
-**Zendesk** signs in with `csa-zendesk auth login`, but typed on its own that fails with
-`CSA_ZENDESK_SUBDOMAIN is not set`: the server gets its settings from its registration, which a
-terminal never sees. So the command carries them. Neither is a secret: one is the
+**Zendesk** signs in with one command, the same on macOS and Windows. Typed on its own,
+`csa-zendesk auth login` fails: the server gets its settings from its registration, which a
+terminal never sees, so the command carries them. Neither is a secret: one is the
 `cloudsecurityalliance.zendesk.com` subdomain, the other the OAuth client's public identifier.
 
 ```bash
-# macOS
-CSA_ZENDESK_SUBDOMAIN=cloudsecurityalliance CSA_ZENDESK_MCP_SERVER_IDENTIFIER=csa-zendesk csa-zendesk auth login
+csa-zendesk auth login --subdomain cloudsecurityalliance --mcp-server-identifier csa-zendesk
 ```
 
-```powershell
-# Windows
-$env:CSA_ZENDESK_SUBDOMAIN='cloudsecurityalliance'; $env:CSA_ZENDESK_MCP_SERVER_IDENTIFIER='csa-zendesk'; csa-zendesk auth login
-```
+It is one line; paste all of it. If the terminal says `csa-zendesk` is not found, open a new
+terminal window: one opened before setup ran does not have it on its path yet. If it says
+`unrecognized arguments`, your copy is older than csa-zendesk 0.4.0, so run the update command
+under [Updating](#updating) first.
 
 **Skilljar** has no sign-in. It runs on a credential that has to be issued to you; ask Claude Code
 to run Skilljar's `check_access` to see what it has and what is missing.
