@@ -72,8 +72,9 @@ Refusals carry more information than ambitions, and each of these was declined w
   [#89](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/89) item 3 and left alone:
   the filename is in documented one-liners that fetch `HEAD`, and `main` is the release. The
   strings were fixed and the header says why the name disagrees with the content.
-- **Installing PowerShell 7.** The scripts target Windows PowerShell **5.1**, which is what
-  Windows 11 ships. Targeting 7 would mean installing a shell in order to run the installer.
+- **Requiring people to install PowerShell 7 themselves.** The one-line install starts in Windows
+  PowerShell **5.1**, which is what Windows 11 ships, and always has to. The installer will add 7
+  itself ([ADR-007](DECISIONS-ADR.md), [#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217)).
 
 ## Failure modes
 

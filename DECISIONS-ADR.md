@@ -8,11 +8,12 @@ Status: Proposed | Active | Implemented | Superseded by ADR-NNN | Deprecated
 
 ```
 ADR-001: main IS the release; there is no staging branch — Active — 2026-10-02
-ADR-002: Target Windows PowerShell 5.1, not 7 — Active — 2026-10-02
+ADR-002: Target Windows PowerShell 5.1, not 7 — Active, amended by ADR-007 — 2026-10-02
 ADR-003: The *-plugins filenames stay, despite being misleading — Active — 2026-10-02
 ADR-004: One source of repo facts; CLAUDE.md and AGENTS.md are pointers — Active — 2026-10-02
 ADR-005: A guard encodes the mistake it was written for, and self-tests — Active — 2026-10-02
 ADR-006: Exit 77 means "could not run here", counted apart from passes — Active — 2026-10-02
+ADR-007: Install PowerShell 7, then make it the standard for new Windows tools — Active — 2026-12-02
 ```
 
 Entries are inline rather than one file per decision. csa-skilljar uses a `DECISIONS-ADR/`
@@ -21,9 +22,9 @@ directory, which is right at seventeen entries and premature at six — the
 is that structure follows the experience that fills it. Split this when it becomes hard to read,
 not before.
 
-**Dated 2026-10-02 because that is when they were written down, not when they were made.** Each
-was a working decision taken earlier and visible in the record; this file is the first place
-they are stated. Where the original change is identifiable it is linked.
+**ADR-001 to ADR-006 are dated 2026-10-02 because that is when they were written down, not when
+they were made.** Each was a working decision taken earlier and visible in the record; this file
+is the first place they are stated. Where the original change is identifiable it is linked.
 
 ---
 
@@ -60,7 +61,12 @@ say which version they ran. See [FRICTION-006](FRICTION.md).
 
 ## ADR-002: Target Windows PowerShell 5.1, not 7
 
-**Status:** Active · **Date:** 2026-10-02
+**Status:** Active, amended by ADR-007 · **Date:** 2026-10-02
+
+**Amended 2026-12-02 by [ADR-007](#adr-007-install-powershell-7-then-make-it-the-standard-for-new-windows-tools).**
+The existing scripts still target 5.1, and this entry still governs them. What changed is that the
+installer will add PowerShell 7, and new tools may require it once that is proven. The "circular"
+argument below is withdrawn: 5.1 can install 7.
 
 **Context.** Windows 11 ships Windows PowerShell 5.1. PowerShell 7 is an optional install and
 this installer does not perform it.
@@ -208,3 +214,35 @@ be a number people read past.
 **See also.**
 [`a-green-check-is-only-evidence-about-what-it-ran-on`](https://github.com/CloudSecurityAlliance-Internal/CINO-Platform-Engineering/blob/main/insights/a-green-check-is-only-evidence-about-what-it-ran-on.md),
 practice 2.
+
+## ADR-007: Install PowerShell 7, then make it the standard for new Windows tools
+
+**Status:** Active, not built yet ([#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217)) · **Date:** 2026-12-02
+
+**Context.** [ADR-002](#adr-002-target-windows-powershell-51-not-7) kept PowerShell 7 out because
+needing a shell to run the installer looked circular. It isn't: the 5.1 that ships with Windows 11
+can run `winget install --id Microsoft.PowerShell --source winget`. Claude Code on Windows also
+uses PowerShell 7 when it is installed and falls back to 5.1, and direnv's PowerShell hook needs
+7.2 or later ([#215](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/215)).
+
+**Decision (maintainer).** Two stages:
+
+1. The Windows installer adds PowerShell 7 and the updater keeps it current. Every existing script
+   still parses and runs under 5.1.
+2. Once stage 1 works on real computers, new Windows tools may require 7, started by a small script
+   that runs on 5.1 and makes sure 7 is there. Existing scripts move only when they are being
+   reworked anyway.
+
+**Rationale.** Stage 1 gives users the benefit without changing the runtime of any script that
+already works. The 5.1 facts in `ENGINEERING.md` were expensive to learn, and they still apply to
+every script that runs there.
+
+**Rejected alternatives.**
+- *Require 7 for everything now.* It means retesting every Windows script for little that users
+  would notice, and the first script to run has to work on 5.1 regardless.
+- *Stay on 5.1 only.* It keeps Claude Code on the older shell and rules out direnv on Windows.
+
+**Consequences.** Two PowerShells sit side by side, each with its own profile file, so anything
+added to a profile has to go in both. The failure recorded in ADR-002 (41 checks that never ran on
+the runtime they protected) can now happen in either direction, so before stage 2 the checks must
+know which version each script targets.
