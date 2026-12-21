@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:51Z"
+SCRIPT_VERSION="2026-12-21T20:57Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -1023,11 +1023,10 @@ venv_rebuild_reason() {
 }
 
 # The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
-# `uv tool dir`) whose interpreter must be replaced, one "<tool>: <reason>" line each, for the
+# `uv tool dir`) that its setup will rebuild, one "<tool>: <reason>" line each, for the
 # Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
 # and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
-# the private gate repo's setup scripts do the rebuilding. The test is the venv's, by the same
-# recorded-path rule, in the tool's wording.
+# the private gate repo's setup scripts do the rebuilding, and these are their tests (#199).
 csa_tool_repairs() {
   local dir setup tool reason
   if ! has_command uv; then
@@ -1042,13 +1041,20 @@ csa_tool_repairs() {
     if [[ ! -e "$tool" && ! -L "$tool" ]]; then
       continue
     fi
+    # In the setups' own order: the interpreter, a missing package, then a source other than PyPI.
     if reason="$(venv_rebuild_reason "$tool")"; then
       case "$reason" in
         "it is Python "*) reason="${reason%%,*}" ;;
         *Cellar*) reason="it is on a Homebrew Cellar path" ;;
       esac
-      printf '%s: %s\n' "${tool##*/}" "$reason"
+    elif ! compgen -G "$tool/lib/python*/site-packages/*" >/dev/null; then
+      reason="its package is missing"
+    elif grep -qE '^requirements = .*(directory|url|git|specifier|path) *=' "$tool/uv-receipt.toml" 2>/dev/null; then
+      reason="it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+    else
+      continue
     fi
+    printf '%s: %s\n' "${tool##*/}" "$reason"
   done
   return 0
 }

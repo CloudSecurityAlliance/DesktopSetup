@@ -436,7 +436,7 @@ class World:
         for d in (self.bin, self.tools, self.scen, self.uvpy, self.home):
             d.mkdir(parents=True, exist_ok=True)
         (self.scen / "calls.log").write_text("", encoding="utf-8")
-        for t in ("ln", "rm", "date", "readlink", "mktemp", "basename"):
+        for t in ("ln", "rm", "date", "readlink", "mktemp", "basename", "grep"):
             found = shutil.which(t)
             if found:
                 (self.tools / t).symlink_to(found)
@@ -1490,7 +1490,9 @@ def update_pip_cases(root: pathlib.Path) -> None:
     w.venv(VERSIONED, w.std())
     w.link(VERSIONED)
     w.active_python(w.versioned(), OUTDATED)
-    pre = ('ensure_brew_in_path() { :; }\nSNAPSHOT_FILE=/dev/null\n'
+    pre = ('ensure_brew_in_path() { :; }\nSNAPSHOT_FILE=/dev/null\ncsa_registrations_preview() { :; }\n'
+           "csa_tool_repairs() { echo 'csa-zendesk: it is Python 3.10'; }\n"
+           + assignment("CSA_INTERNAL_SETUPS", UPD) + "\n"
            + extract("preflight", UPD))
     out, err, rc = w.run("preflight", script="update", override=pre,
                          env={"VIRTUAL_ENV": str(w.default())})
@@ -1503,6 +1505,9 @@ def update_pip_cases(root: pathlib.Path) -> None:
     check("not upgraded here: pyyaml pymupdf csa-google-workspace (the Default venv step "
           "upgrades them, with pymupdf held below 2)" in block,
           "and names the pinned ones it leaves to the Default venv step, which upgrades them", block)
+    check("Claude Code: not installed" in out and "Internal MCP servers" in out and "rebuild csa-zendesk" in out,
+          "without Claude Code it still lists the internal servers and their rebuilds, which run anyway (#199)",
+          show(out, err, rc))
     for fn in ("preflight", "update_pip"):
         check("pip_upgrades" in code_only(extract(fn, UPD)),
               f"{fn} reads pip_upgrades (one list for the plan and the run)")
@@ -1554,9 +1559,20 @@ def tool_repair_cases(root: pathlib.Path) -> None:
     w2 = World(root, "tool_repairs_sound")
     tools2 = w2.dir / "uv tools"
     w2.uv_std(tooldir=tools2)
-    make_venv(tools2 / "csa-zendesk", str(w2.std()), style="uv", xy=PREF)
+    for tool, dists, source in (("csa-zendesk", ("csa-zendesk",), 'extras = ["server"]'),
+                                ("csa-skilljar", (), 'extras = ["server"]'),
+                                ("csa-google-workspace", ("csa-google-workspace",), 'directory = "/src/x"'),
+                                ("csa-google-gmail-calendar", ("csa-google-gmail-calendar",), 'specifier = "==1.0"')):
+        make_venv(tools2 / tool, str(w2.std()), style="uv", xy=PREF, dists=dists)
+        (tools2 / tool / "uv-receipt.toml").write_text(
+            f'[tool]\nrequirements = [{{ name = "{tool}", {source} }}]\n', encoding="utf-8")
     out, err, rc = w2.run("csa_tool_repairs")
-    check(rc == 0 and out == "", "a sound tool is not listed", show(out, err, rc))
+    other = "it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+    check(rc == 0 and set(out.splitlines()) == {"csa-skilljar: its package is missing",
+                                                f"csa-google-workspace: {other}",
+                                                f"csa-google-gmail-calendar: {other}"},
+          "on a sound Python, a tool with no package and those not from PyPI are listed, and a sound "
+          "one is not (#199)", show(out, err, rc))
     for script in (AI, UPD, PLUG):
         check("csa_tool_repairs" in code_only(extract("preflight", script)),
               f"{script.name}: the Internal MCP servers row lists them (#199)")

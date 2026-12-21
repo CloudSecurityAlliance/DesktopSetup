@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:51Z"
+SCRIPT_VERSION="2026-12-21T20:57Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -517,11 +517,10 @@ brew_outdated_plan() {
 # KEEP IN SYNC with macos-ai-tools.sh (tools/check-duplication.py).
 
 # The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
-# `uv tool dir`) whose interpreter must be replaced, one "<tool>: <reason>" line each, for the
+# `uv tool dir`) that its setup will rebuild, one "<tool>: <reason>" line each, for the
 # Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
 # and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
-# the private gate repo's setup scripts do the rebuilding. The test is the venv's, by the same
-# recorded-path rule, in the tool's wording.
+# the private gate repo's setup scripts do the rebuilding, and these are their tests (#199).
 csa_tool_repairs() {
   local dir setup tool reason
   if ! has_command uv; then
@@ -536,13 +535,20 @@ csa_tool_repairs() {
     if [[ ! -e "$tool" && ! -L "$tool" ]]; then
       continue
     fi
+    # In the setups' own order: the interpreter, a missing package, then a source other than PyPI.
     if reason="$(venv_rebuild_reason "$tool")"; then
       case "$reason" in
         "it is Python "*) reason="${reason%%,*}" ;;
         *Cellar*) reason="it is on a Homebrew Cellar path" ;;
       esac
-      printf '%s: %s\n' "${tool##*/}" "$reason"
+    elif ! compgen -G "$tool/lib/python*/site-packages/*" >/dev/null; then
+      reason="its package is missing"
+    elif grep -qE '^requirements = .*(directory|url|git|specifier|path) *=' "$tool/uv-receipt.toml" 2>/dev/null; then
+      reason="it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+    else
+      continue
     fi
+    printf '%s: %s\n' "${tool##*/}" "$reason"
   done
   return 0
 }
@@ -610,96 +616,79 @@ preflight() {
     install_plugins_preview
     echo "  CSA MCP server     : register $CSA_MCP_NAME if your GitHub account has CSA-Internal access"
     echo "                       sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
-    # DERIVED, for the reason the marketplace line is. This preview named none of the four
-    # internal servers while installing all four, so a person agreed to a list that omitted
-    # every one of them. Enumerated so the plan and the run cannot disagree.
-    echo "  Internal MCP servers install/upgrade ${#CSA_INTERNAL_SETUPS[@]} servers on Python ${CSA_PYTHON_PREFERRED} (standard build) if your GitHub account has CSA-Internal access"
-    echo "                       (installs uv's Python ${CSA_PYTHON_PREFERRED} standard build if it is missing)"
-    local setup_name
-    for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
-      echo "                       ${setup_name%-setup.sh}"
-    done
-    # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
-    # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
-    local tool_repairs tool_fix
-    tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
-    while IFS= read -r tool_fix; do
-      if [[ -n "$tool_fix" ]]; then
-        echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
-      fi
-    done <<< "$tool_repairs"
-    # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
-    # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
-    csa_registrations_preview
-    echo "                       each prints what it may do before it is used"
-    echo ""
-    # Windows's plan has named this file since the snapshot was added; macOS's did
-    # not, so a macOS user was never told a file was being written - while
-    # $SNAPSHOT_FILE is written here AND printed in the closing summary. Found by
-    # check-plan-covers-steps.py once it covered all six scripts rather than two.
-    echo "  Snapshot           : $SNAPSHOT_FILE"
-    echo ""
   fi
+  # Not only with Claude Code: these setups also serve Claude Desktop, Codex and Gemini.
+  # DERIVED, for the reason the marketplace line is. This preview named none of the four
+  # internal servers while installing all four, so a person agreed to a list that omitted
+  # every one of them. Enumerated so the plan and the run cannot disagree.
+  echo "  Internal MCP servers install/upgrade ${#CSA_INTERNAL_SETUPS[@]} servers on Python ${CSA_PYTHON_PREFERRED} (standard build) if your GitHub account has CSA-Internal access"
+  echo "                       (installs uv's Python ${CSA_PYTHON_PREFERRED} standard build if it is missing)"
+  local setup_name
+  for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
+    echo "                       ${setup_name%-setup.sh}"
+  done
+  # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
+  # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
+  local tool_repairs tool_fix
+  tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
+  while IFS= read -r tool_fix; do
+    if [[ -n "$tool_fix" ]]; then
+      echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
+    fi
+  done <<< "$tool_repairs"
+  # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
+  # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
+  csa_registrations_preview
+  echo "                       each prints what it may do before it is used"
+  echo ""
+  # Windows's plan has named this file since the snapshot was added; macOS's did
+  # not, so a macOS user was never told a file was being written - while
+  # $SNAPSHOT_FILE is written here AND printed in the closing summary. Found by
+  # check-plan-covers-steps.py once it covered all six scripts rather than two.
+  echo "  Snapshot           : $SNAPSHOT_FILE"
+  echo ""
 }
 
 # ── Update steps ────────────────────────────────────────────────────
 
-# Homebrew's folders that belong to another account, which this one can't write to, one per line (#82).
-# A second account on a Mac finds the first one's Homebrew, and every install then fails. On Apple
-# silicon that is /opt/homebrew as a whole. On Intel /usr/local is not Homebrew's own, so there it is
-# only the folders in it that Homebrew needs. One this account owns is left for brew to explain.
-brew_unwritable() {
-  local prefix repo dir
+# A Homebrew set up from another account on this Mac belongs to that account, and every install from
+# this one fails (#82). Prints the plan's rows for that, and sets CSA_BREW_TAKEOVER, without which
+# repair_brew_access does nothing: so call it directly, not inside $(...). Only /opt/homebrew is ever
+# taken over, because nothing but Homebrew lives there. /usr/local, on an Intel Mac, also holds other
+# vendors' files.
+brew_access_plan() {
+  local dir=/opt/homebrew repo owner
+  CSA_BREW_TAKEOVER=""
   if ! has_command brew; then return 0; fi
-  prefix="$(brew --prefix 2>/dev/null)" || return 0
   repo="$(brew --repository 2>/dev/null)" || return 0
-  if [[ "$repo" == "$prefix" && ! -w "$prefix" && ! -O "$prefix" ]]; then
-    printf '%s\n' "$prefix"
+  if [[ -z "$repo" || -w "$repo" || -O "$repo" ]]; then return 0; fi
+  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
+  owner="$(ls -ld "$repo/" 2>/dev/null | awk '{print $3}')" || owner=""
+  owner="${owner:-another account}"
+  if [[ "$repo" != "$dir" || -L "$dir" ]]; then
+    echo "                      it belongs to $owner and this account can't write to it, so installing with it will fail."
+    echo "                      Not changed here, because $repo is not the usual place: \`brew doctor\` says what to do"
     return 0
   fi
-  for dir in "$repo" "$prefix"/{Caskroom,Cellar,Frameworks,bin,etc,include,lib,opt,sbin,share,var}; do
-    if [[ -d "$dir" && ! -w "$dir" && ! -O "$dir" ]]; then printf '%s\n' "$dir"; fi
-  done
-  return 0
+  CSA_BREW_TAKEOVER="$owner"
+  echo "                      it belongs to $owner and this account can't write to it, so this runs first:"
+  echo "                        sudo chown -R $(id -un) $dir"
+  echo "                      It asks for your Mac password. Anyone else who uses this Homebrew can then no longer install or update with it"
 }
 
-# The arguments are the folders. Homebrew's own advice, as one line to paste.
-brew_access_command() {
-  printf 'sudo chown -R'
-  printf ' %q' "$(id -un)" "$@"
-}
-
-# The plan's rows for repair_brew_access. Nothing when there is nothing to repair.
-brew_access_plan() {
-  local dirs=() dir owner
-  while IFS= read -r dir; do
-    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
-  done <<< "$(brew_unwritable)"
-  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
-  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
-  owner="$(ls -ld "${dirs[0]}/" 2>/dev/null | awk '{print $3}')" || owner=""
-  echo "                      it belongs to ${owner:-another account}, and this account can't write to it, so this runs first:"
-  echo "                        $(brew_access_command "${dirs[@]}")"
-  echo "                      it asks for your Mac password. ${owner:-The other account} can then no longer install or update with it"
-}
-
-# Make Homebrew this account's, as the plan said. Not a reason to stop when it can't be done: each
-# Homebrew step reports its own failure, and what doesn't need Homebrew still runs.
+# Make Homebrew this account's, if the plan said so. Not a reason to stop when it can't be done: each
+# Homebrew step says for itself that it failed.
 repair_brew_access() {
-  local dirs=() dir cmd ask=()
-  while IFS= read -r dir; do
-    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
-  done <<< "$(brew_unwritable)"
-  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
-  cmd="$(brew_access_command "${dirs[@]}")"
-  info "Making Homebrew writable for this account: $cmd"
+  local dir=/opt/homebrew ask=()
+  if [[ -z "${CSA_BREW_TAKEOVER:-}" || -w "$dir" ]]; then return 0; fi
+  info "Making Homebrew writable for this account: sudo chown -R $(id -un) $dir"
   if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
   # ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
-  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "${dirs[@]}" && [[ -z "$(brew_unwritable)" ]]; then
+  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "$dir" && [[ -w "$dir" ]]; then
     success "Homebrew is writable now"
     return 0
   fi
-  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: $cmd"
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -R $(id -un) $dir"
   return 0
 }
 

@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:51Z"
+SCRIPT_VERSION="2026-12-21T20:57Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -551,62 +551,44 @@ install_xcode_cli_tools() {
   success "Xcode Command Line Tools installed"
 }
 
-# Homebrew's folders that belong to another account, which this one can't write to, one per line (#82).
-# A second account on a Mac finds the first one's Homebrew, and every install then fails. On Apple
-# silicon that is /opt/homebrew as a whole. On Intel /usr/local is not Homebrew's own, so there it is
-# only the folders in it that Homebrew needs. One this account owns is left for brew to explain.
-brew_unwritable() {
-  local prefix repo dir
+# A Homebrew set up from another account on this Mac belongs to that account, and every install from
+# this one fails (#82). Prints the plan's rows for that, and sets CSA_BREW_TAKEOVER, without which
+# repair_brew_access does nothing: so call it directly, not inside $(...). Only /opt/homebrew is ever
+# taken over, because nothing but Homebrew lives there. /usr/local, on an Intel Mac, also holds other
+# vendors' files.
+brew_access_plan() {
+  local dir=/opt/homebrew repo owner
+  CSA_BREW_TAKEOVER=""
   if ! has_command brew; then return 0; fi
-  prefix="$(brew --prefix 2>/dev/null)" || return 0
   repo="$(brew --repository 2>/dev/null)" || return 0
-  if [[ "$repo" == "$prefix" && ! -w "$prefix" && ! -O "$prefix" ]]; then
-    printf '%s\n' "$prefix"
+  if [[ -z "$repo" || -w "$repo" || -O "$repo" ]]; then return 0; fi
+  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
+  owner="$(ls -ld "$repo/" 2>/dev/null | awk '{print $3}')" || owner=""
+  owner="${owner:-another account}"
+  if [[ "$repo" != "$dir" || -L "$dir" ]]; then
+    echo "                      it belongs to $owner and this account can't write to it, so installing with it will fail."
+    echo "                      Not changed here, because $repo is not the usual place: \`brew doctor\` says what to do"
     return 0
   fi
-  for dir in "$repo" "$prefix"/{Caskroom,Cellar,Frameworks,bin,etc,include,lib,opt,sbin,share,var}; do
-    if [[ -d "$dir" && ! -w "$dir" && ! -O "$dir" ]]; then printf '%s\n' "$dir"; fi
-  done
-  return 0
+  CSA_BREW_TAKEOVER="$owner"
+  echo "                      it belongs to $owner and this account can't write to it, so this runs first:"
+  echo "                        sudo chown -R $(id -un) $dir"
+  echo "                      It asks for your Mac password. Anyone else who uses this Homebrew can then no longer install or update with it"
 }
 
-# The arguments are the folders. Homebrew's own advice, as one line to paste.
-brew_access_command() {
-  printf 'sudo chown -R'
-  printf ' %q' "$(id -un)" "$@"
-}
-
-# The plan's rows for repair_brew_access. Nothing when there is nothing to repair.
-brew_access_plan() {
-  local dirs=() dir owner
-  while IFS= read -r dir; do
-    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
-  done <<< "$(brew_unwritable)"
-  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
-  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
-  owner="$(ls -ld "${dirs[0]}/" 2>/dev/null | awk '{print $3}')" || owner=""
-  echo "                      it belongs to ${owner:-another account}, and this account can't write to it, so this runs first:"
-  echo "                        $(brew_access_command "${dirs[@]}")"
-  echo "                      it asks for your Mac password. ${owner:-The other account} can then no longer install or update with it"
-}
-
-# Make Homebrew this account's, as the plan said. Not a reason to stop when it can't be done: each
-# Homebrew step reports its own failure, and what doesn't need Homebrew still runs.
+# Make Homebrew this account's, if the plan said so. Not a reason to stop when it can't be done: each
+# Homebrew step says for itself that it failed.
 repair_brew_access() {
-  local dirs=() dir cmd ask=()
-  while IFS= read -r dir; do
-    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
-  done <<< "$(brew_unwritable)"
-  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
-  cmd="$(brew_access_command "${dirs[@]}")"
-  info "Making Homebrew writable for this account: $cmd"
+  local dir=/opt/homebrew ask=()
+  if [[ -z "${CSA_BREW_TAKEOVER:-}" || -w "$dir" ]]; then return 0; fi
+  info "Making Homebrew writable for this account: sudo chown -R $(id -un) $dir"
   if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
   # ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
-  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "${dirs[@]}" && [[ -z "$(brew_unwritable)" ]]; then
+  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "$dir" && [[ -w "$dir" ]]; then
     success "Homebrew is writable now"
     return 0
   fi
-  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: $cmd"
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -R $(id -un) $dir"
   return 0
 }
 

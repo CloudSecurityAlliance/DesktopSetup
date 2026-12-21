@@ -363,8 +363,8 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
     3.14t are rebuilt by the private gate repo's setup scripts; `csa_tool_repairs` lists them,
     and why, in the plan's Internal MCP servers row of all three scripts that run those setups - only
     the tools a `CSA_INTERNAL_SETUPS` entry owns, because a setup rebuilds nothing else. On Windows
-    `Get-CsaToolRepairs` lists what the setups there rebuild: a tool on another Python version, or
-    with its package missing. They do not look for 3.14t yet (#184).
+    `Get-CsaToolRepairs` lists what the setups there rebuild: a tool on another Python version, with
+    its package missing, or not from PyPI. They do not look for 3.14t yet (#184).
 - **Node's floor is derived from the consumer that asks for most, never picked:** **22**, from
   Wrangler's `engines.node`. Enforced on both platforms.
 - **Node is pinned to the LTS line on both platforms**
@@ -797,7 +797,8 @@ A second account on a Mac finds the first one's Homebrew, can't write to it, and
 ([#82](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/82)). `brew_access_plan` names the
 owner and the exact `sudo chown` in the plan, and `repair_brew_access` runs it before the first
 `brew update`. **It takes Homebrew away from the other account**, so it is never run without its row in
-the plan. On Intel it never touches `/usr/local` itself, only Homebrew's folders in it. Tests:
+the plan, and only `/opt/homebrew` is ever taken: `/usr/local`, on Intel, also holds other vendors'
+files, so there the plan points to `brew doctor`. Tests:
 `tests/test_brew_access.py`.
 
 ### Marketplaces and a leftover SSH rule

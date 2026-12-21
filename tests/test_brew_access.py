@@ -2,7 +2,8 @@
 """A Homebrew that belongs to another account is named in the plan and handed over, not failed on (#82).
 
 /usr, which root owns and this account can't write to, stands in for the other account's Homebrew, so
-the permission test is a real one. brew and sudo are stand-ins: nothing is ever chowned.
+the permission test is a real one. It is reached through a link in a temporary folder, and the
+stand-in for sudo re-points that link to a folder of our own: nothing is ever chowned.
 
 `--self-test` (ADR-005) runs the same cases against scripts broken on purpose, the update step of
 710fcf9, which went straight to `brew update`, among them.
@@ -22,18 +23,16 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 STEP = {"macos-ai-tools.sh": "install_homebrew", "macos-work-tools.sh": "install_homebrew",
         "macos-update.sh": "update_brew"}
 BASH = "/bin/bash"
-# Its folders are $PREFIX and $REPO, or $MINE once a chown has "worked".
 BREW = """#!/bin/sh
-case "$1" in
-  --prefix) if [ -e "$MINE/done" ]; then echo "$MINE"; else echo "$PREFIX"; fi ;;
-  --repository) if [ -e "$MINE/done" ]; then echo "$MINE"; else echo "$REPO"; fi ;;
-  *) echo "brew $*" >> "$CALLS" ;;
-esac
+if [ "$1" = --repository ]; then echo "$REPO"; else echo "brew $*" >> "$CALLS"; fi
 """
 SUDO = """#!/bin/sh
 echo "sudo $*" >> "$CALLS"
-[ "$SUDO_WORKS" = 1 ] || exit 1
-touch "$MINE/done"
+case "$SUDO_DOES" in
+  works) rm "$LINK"; ln -s "$MINE" "$LINK" ;;
+  nothing) ;;
+  *) exit 1 ;;
+esac
 """
 
 
@@ -52,92 +51,112 @@ def function(text: str, name: str) -> str:
     return m.group(0)
 
 
-def run(name: str, text: str, call: str, prefix: str = "/usr", repo: str = "/usr", **env: str):
-    """(output, what brew and sudo were asked to do). A stop, or a non-zero exit, is a failure."""
+def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LINK/usr", **env: str):
+    """(output, what brew and sudo were asked to do), with temporary paths as T. `home` stands for
+    /opt/homebrew. A stop, or a non-zero exit, is a failure."""
     with tempfile.TemporaryDirectory(prefix="csa-brew-") as t:
         root = pathlib.Path(t).resolve()
         (root / "bin").mkdir()
         for tool, body in (("brew", BREW), ("sudo", SUDO)):
             (root / "bin" / tool).write_text(body, encoding="utf-8")
             (root / "bin" / tool).chmod(0o755)
-        (root / "mine/Cellar").mkdir(parents=True)
+        (root / "mine/usr").mkdir(parents=True)
+        (root / "link").symlink_to("/")
+        (root / "linked").symlink_to("/usr")
         (root / "calls").touch()
+
+        def path(p: str) -> str:
+            return p.replace("LINKED", f"{root}/linked").replace("LINK", f"{root}/link").replace("MINE", f"{root}/mine")
+
         script = "\n".join([
             "set -euo pipefail", 'has_command() { command -v "$1" >/dev/null 2>&1; }',
             *(f"{f}() {{ printf '{f.upper()} %s\\n' \"$*\"; }}" for f in ("info", "warn", "success", "abort")),
-            *(function(text, f) for f in ("brew_unwritable", "brew_access_command", "brew_access_plan",
-                                          "repair_brew_access", STEP[name])),
-            call, "echo AFTER"])
-        full = {k: v for k, v in os.environ.items() if k != "NONINTERACTIVE"}
-        full.update({"PATH": f"{root}/bin:/usr/bin:/bin", "PREFIX": prefix.replace("MINE", f"{root}/mine"),
-                     "REPO": repo.replace("MINE", f"{root}/mine"), "MINE": str(root / "mine"),
-                     "CALLS": str(root / "calls"), "SUDO_WORKS": "1", **env})
+            *(function(text, f) for f in ("brew_access_plan", "repair_brew_access", STEP[name])), call, "echo AFTER"])
+        expect(script.count("dir=/opt/homebrew") == 2, f"{name}: takes over something other than /opt/homebrew")
+        script = script.replace("dir=/opt/homebrew", f"dir='{path(home)}'")
+        full = {k: v for k, v in os.environ.items() if k not in ("NONINTERACTIVE", "CSA_BREW_TAKEOVER")}
+        full.update({"PATH": f"{root}/bin:/usr/bin:/bin", "REPO": path(repo), "MINE": f"{root}/mine",
+                     "LINK": f"{root}/link", "CALLS": str(root / "calls"), "SUDO_DOES": "works", **env})
         r = subprocess.run([BASH, "-c", script], env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=60)
         expect(r.returncode == 0 and r.stdout.endswith("AFTER\n"), f"{name}: stopped: {r.returncode} {r.stdout}")
-        return r.stdout[:-len("AFTER\n")], (root / "calls").read_text().splitlines()
+        return (r.stdout[:-len("AFTER\n")].replace(str(root), "T"),
+                (root / "calls").read_text().replace(str(root), "T").splitlines())
 
 
 USER = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
 
 
+CHOWN = f"chown -R {USER} T/link/usr"
+
+
 def the_plan_names_the_command_and_the_owner(texts: dict) -> None:
     for name, text in texts.items():
         out, calls = run(name, text, "brew_access_plan")
-        expect("belongs to root" in out and f"sudo chown -R {USER} /usr\n" in out and not calls,
-               f"{name}: {out!r} {calls}")
+        expect("belongs to root" in out and f"sudo {CHOWN}\n" in out and not calls, f"{name}: {out!r} {calls}")
 
 
 def it_is_handed_over_before_brew_is_used(texts: dict) -> None:
     for name, text in texts.items():
-        out, calls = run(name, text, STEP[name])
-        expect(calls[:2] == [f"sudo chown -R {USER} /usr", "brew update"] and "SUCCESS" in out and "WARN" not in out,
+        out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}")
+        expect(calls[:2] == [f"sudo {CHOWN}", "brew update"] and "SUCCESS" in out and "WARN" not in out,
                f"{name}: {out!r} {calls}")
 
 
-def on_intel_only_homebrews_own_folders_are_touched(texts: dict) -> None:
+def nothing_is_done_that_the_plan_did_not_say(texts: dict) -> None:
     for name, text in texts.items():
-        _, calls = run(name, text, STEP[name], repo="MINE")
-        chown = calls[0].split()
-        expect(chown[:4] == ["sudo", "chown", "-R", USER] and "/usr" not in chown and "/usr/bin" in chown,
-               f"{name}: {calls}")
+        _, calls = run(name, text, STEP[name])
+        expect(calls[0] == "brew update", f"{name}: {calls}")
+
+
+def anywhere_else_is_explained_and_left_alone(texts: dict) -> None:
+    """An Intel Mac's /usr/local, a Homebrew cloned into some shared folder, /opt/homebrew as a link."""
+    for name, text in texts.items():
+        for home, repo in (("MINE/none", "/usr"), ("LINKED", "LINKED")):
+            out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", home=home, repo=repo)
+            expect("brew doctor" in out and "chown" not in out and calls[0] == "brew update",
+                   f"{name}: {home}: {out!r} {calls}")
 
 
 def a_homebrew_of_ones_own_is_left_alone(texts: dict) -> None:
     for name, text in texts.items():
-        out, _ = run(name, text, "brew_access_plan", prefix="MINE", repo="MINE")
-        _, calls = run(name, text, STEP[name], prefix="MINE", repo="MINE")
-        expect(out == "" and calls[0] == "brew update", f"{name}: {out!r} {calls}")
+        out, calls = run(name, text, f"brew_access_plan\necho PLANNED\n{STEP[name]}", home="MINE/usr", repo="MINE/usr")
+        expect(out.startswith("PLANNED") and calls[0] == "brew update", f"{name}: {out!r} {calls}")
 
 
 def a_refusal_is_said_and_the_run_goes_on(texts: dict) -> None:
     for name, text in texts.items():
-        out, calls = run(name, text, STEP[name], SUDO_WORKS="0")
-        expect(f"WARN This account still can't write to Homebrew" in out and out.count("sudo chown -R") >= 2
-               and "SUCCESS" not in out and "brew update" in calls, f"{name}: {out!r} {calls}")
+        for does in ("fail", "nothing"):
+            out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", SUDO_DOES=does)
+            expect("WARN This account still can't write to Homebrew" in out and f"can run: sudo {CHOWN}" in out
+                   and "SUCCESS" not in out and "brew update" in calls, f"{name}: {does}: {out!r} {calls}")
 
 
 def nobody_is_asked_in_a_run_without_a_person(texts: dict) -> None:
     for name, text in texts.items():
-        _, calls = run(name, text, STEP[name], NONINTERACTIVE="1")
-        expect(calls[0] == f"sudo -n chown -R {USER} /usr", f"{name}: {calls}")
+        _, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", NONINTERACTIVE="1")
+        expect(calls[0] == f"sudo -n {CHOWN}", f"{name}: {calls}")
 
 
 def every_plan_shows_it(texts: dict) -> None:
     for name, text in texts.items():
         code = "\n".join(ln for ln in function(text, "preflight").splitlines() if not ln.lstrip().startswith("#"))
-        expect(code.count("brew_access_plan") == 1, f"{name}: the plan does not show it")
+        expect(len(re.findall(r"^ +brew_access_plan$", code, re.M)) == 1, f"{name}: the plan does not show it")
 
 
 CASES = (the_plan_names_the_command_and_the_owner, it_is_handed_over_before_brew_is_used,
-         on_intel_only_homebrews_own_folders_are_touched, a_homebrew_of_ones_own_is_left_alone,
+         nothing_is_done_that_the_plan_did_not_say, anywhere_else_is_explained_and_left_alone, a_homebrew_of_ones_own_is_left_alone,
          a_refusal_is_said_and_the_run_goes_on, nobody_is_asked_in_a_run_without_a_person, every_plan_shows_it)
 MUTATIONS = (
     (it_is_handed_over_before_brew_is_used, "the step of 710fcf9", re.compile(r"^ +repair_brew_access\n", re.M), ""),
-    (on_intel_only_homebrews_own_folders_are_touched, "take all of the prefix",
-     'if [[ "$repo" == "$prefix" && ', "if [[ "),
+    (nothing_is_done_that_the_plan_did_not_say, "act without the plan",
+     'if [[ -z "${CSA_BREW_TAKEOVER:-}" || -w', "if [[ -w"),
+    (anywhere_else_is_explained_and_left_alone, "take it wherever it is",
+     re.compile(r'if \[\[ "\$repo" != "\$dir" \|\| -L "\$dir" \]\]; then'), "if false; then"),
+    (anywhere_else_is_explained_and_left_alone, "follow a link", ' || -L "$dir" ]]', " ]]"),
     (a_homebrew_of_ones_own_is_left_alone, "do not ask whether it is writable",
-     re.compile(r"! -w \"\$(prefix|dir)\" && ! -O \"\$(prefix|dir)\""), "1 == 1"),
+     ' || -w "$repo" || -O "$repo" ]]', " ]]"),
+    (a_refusal_is_said_and_the_run_goes_on, "trust sudo's word", '"$dir" && [[ -w "$dir" ]]; then', '"$dir"; then'),
     (a_refusal_is_said_and_the_run_goes_on, "stop when sudo is refused",
      re.compile(r'(  warn "This account still.*?\n)  return 0'), r"\1  return 1"),
     (nobody_is_asked_in_a_run_without_a_person, "ask anyway", "ask=(-n)", ":"),

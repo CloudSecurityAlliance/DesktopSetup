@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:51Z"
+$ScriptVersion = "2026-12-21T20:57Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1483,8 +1483,8 @@ function Update-ClaudeCode {
 # ── Preflight ───────────────────────────────────────────────────────
 
 # The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
-# the setups' own test on Windows: no importable package, or a Python other than the CSA one, both read
-# from the tool's folder. Read-only.
+# the setups' own test on Windows, read from the tool's folder: no importable package, a source other
+# than PyPI, or a Python other than the CSA one. Read-only.
 function Get-CsaToolRepairs {
     if (-not (Has-Command uv)) { return }
     $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
@@ -1494,12 +1494,16 @@ function Get-CsaToolRepairs {
         $dir = Join-Path $root $tool
         $cfg = Join-Path $dir 'pyvenv.cfg'
         if (-not (Test-Path -LiteralPath $cfg)) { continue }
-        $found = [regex]::Match("$(Get-Content -LiteralPath $cfg -Raw)", '(?m)^version_info\s*=\s*(\d+\.\d+)')
-        if (-not $found.Success) { continue }
+        # A file that can't be read is no reason to stop the plan.
+        $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
+        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
+        $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
         $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $packages) {
+        if ($found.Success -and -not $packages) {
             "${tool}: its package is missing"
-        } elseif ($found.Groups[1].Value -ne $CsaPythonPreferred) {
+        } elseif ($receipt -match '(?m)^requirements = .*(directory|url|git|specifier|path)\s*=') {
+            "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+        } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
             "${tool}: it is Python $($found.Groups[1].Value)"
         }
     }

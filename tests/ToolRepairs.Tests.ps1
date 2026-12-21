@@ -11,10 +11,11 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         function Has-Command { param([string]$Name) $script:HasUv }
         function Invoke-NativeOutput { param([scriptblock]$Call) $script:Root }
         function script:New-Tool {
-            param([string]$Name, [string]$Python, [switch]$Husk)
+            param([string]$Name, [string]$Python, [switch]$Husk, [string]$From = 'extras = ["server"]')
             $dir = Join-Path $script:Root $Name
             $null = New-Item -ItemType Directory -Force (Join-Path $dir 'Lib\site-packages')
             Set-Content -LiteralPath (Join-Path $dir 'pyvenv.cfg') -Value "home = C:\py`nversion_info = $Python"
+            Set-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Value "[tool]`nrequirements = [{ name = `"$Name`", $From }]"
             if (-not $Husk) { $null = New-Item -ItemType Directory -Force (Join-Path $dir 'Lib\site-packages\pkg') }
         }
     }
@@ -25,13 +26,22 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         $null = New-Item -ItemType Directory $script:Root
     }
 
-    It 'lists a tool on another Python and one whose package is gone, and no others' {
+    It 'lists a tool on another Python, one whose package is gone and one not from PyPI, and no others' {
         New-Tool 'csa-zendesk' '3.10.20'
         New-Tool 'csa-skilljar' "$CsaPythonPreferred.2" -Husk
         New-Tool 'csa-google-workspace' "$CsaPythonPreferred.2"
         New-Tool 'csa-other' '3.10.20'          # no setup owns it
+        New-Tool 'csa-google-gmail-calendar' "$CsaPythonPreferred.2" -From 'directory = "C:/src/gmail"'
         $found = @(Get-CsaToolRepairs) | Sort-Object
-        $found | Should -Be @('csa-skilljar: its package is missing', 'csa-zendesk: it is Python 3.10')
+        $found | Should -Be @('csa-google-gmail-calendar: it is pinned, or not from PyPI, and is replaced by the current PyPI release', 'csa-skilljar: its package is missing', 'csa-zendesk: it is Python 3.10')
+    }
+
+    It 'goes on when a file cannot be read' {
+        $ErrorActionPreference = 'Stop'          # as the scripts set it
+        New-Tool 'csa-skilljar' '3.10.20'
+        New-Tool 'csa-zendesk' '3.10.20'
+        Mock Get-Content { Write-Error 'Access is denied' } -ParameterFilter { "$LiteralPath" -like '*csa-skilljar*' }
+        @(Get-CsaToolRepairs) | Should -Be 'csa-zendesk: it is Python 3.10'
     }
 
     It 'lists nothing on a new machine' {
