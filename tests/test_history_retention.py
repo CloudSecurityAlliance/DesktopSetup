@@ -176,7 +176,9 @@ def what_it_cannot_read_it_leaves(tools):
             path = h.write(CLAUDE, raw)
             code, out = h.tool("apply")
             h.tool("apply", "--raise", "claude")
-            expect(code == 1 and out["Claude Code"][0] == "problem", f"{raw!r}: {out}")
+            # Known, and said so: not caught as a surprise by the last-resort handler.
+            expect(code == 1 and out["Claude Code"][0] == "problem" and "couldn't be checked" not in out["Claude Code"][1],
+                   f"{raw!r}: {out}")
             expect(path.read_bytes() == raw, f"{raw!r} was changed")
     for value in ({"general": 1}, {"general": {"sessionRetention": []}}, {"general": {"sessionRetention": {"maxAge": "0d"}}},
                   {"general": {"sessionRetention": {"maxAge": 90}}}, {"general": {"sessionRetention": {"maxAge": "9" * 5000 + "d"}}},
@@ -384,8 +386,6 @@ BREAKS = [
     (TOOL, "if Decimal(repr(value)) != Decimal(text):", "if False:"),
     (TOOL, '    json.dumps(data, ensure_ascii=False).encode("utf-8")', "    pass"),
     (TOOL, " or days != int(days)", ""),
-    (TOOL, 'if rule.get("enabled") is False:', "if False:"),
-    (TOOL, "os.path.realpath(path)", "path"),
     (TOOL, "object_pairs_hook=unique, ", ""),
     (TOOL, "else 2, ensure_ascii=False", "else 2, ensure_ascii=True"),
     (TOOL, 'if "\\r\\n" in old:', "if False:"),

@@ -72,7 +72,7 @@ class Settings:
 
     def __init__(self, path: str):
         self.shown = tilde(path)
-        self.path = os.path.realpath(path)        # a link into a dotfiles folder stays a link
+        self.path = path        # written in place, so a link into a dotfiles folder stays a link
         self.raw, self.data = None, {}
         try:
             if not stat.S_ISREG(os.stat(self.path).st_mode):
