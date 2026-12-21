@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-11-14T06:16Z"
+$ScriptVersion = "2026-12-21T20:09Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -180,13 +180,6 @@ $CsaLog = $null
 # otherwise tell a completed run from an aborted one.
 $script:CsaCompleted = $false
 
-# The to-do ledger lives for one run. Created here, before anything can discover a to-do, and
-# exported so the nested setup scripts - separate processes on POSIX, a child scope here - can
-# append to the same file. Deleted by Show-CsaTodoList after it renders.
-if (-not $env:CSA_TODO_FILE) {
-    $env:CSA_TODO_FILE = Join-Path ([System.IO.Path]::GetTempPath()) ("csa-todo-$PID.tsv")
-    $script:CsaOwnsTodoFile = $true
-}
 if ($CsaDebug) {
     if ($env:CSA_LOG) {
         $CsaLog = $env:CSA_LOG
@@ -2250,6 +2243,7 @@ function Invoke-CSAInternalSetup {
             Write-Info "$m is listed here but not yet in the gate repo; skipping it"
         }
     }
+    $failed = @()
     foreach ($name in $CSA_INTERNAL_SETUPS) {
         $encoded = Invoke-NativeOutput { gh api "repos/$CSA_MCP_GATE_REPO/contents/internal-setup/$name" --jq '.content' }
         # `continue`, not `return`: a setup script that is absent - not merged yet, or
@@ -2279,12 +2273,55 @@ function Invoke-CSAInternalSetup {
         $env:CSA_NESTED = '1'
         $env:CSA_PYTHON_PREFERRED = $CsaPythonPreferred
         try { & ([ScriptBlock]::Create($script)) }
-        catch { Write-Warn "CSA internal setup ($name) reported a problem: $_" }
+        catch {
+            Write-Warn "CSA internal setup ($name) reported a problem: $_"
+            $failed += ($name -replace '-setup\.ps1$', '')
+        }
         finally {
             $env:CSA_NESTED = $prevNested
             $env:CSA_PYTHON_PREFERRED = $prevPyPref
         }
     }
+    # The warning above scrolls away, and a setup that died partway has usually added its own
+    # "sign in" to-do already, so without this the server looks installed (#154). Order 5: before
+    # restarts and sign-ins, which may not work until the setup has finished.
+    # Known gap: this sees a setup that THROWS. One that warns and returns still looks finished
+    # from here; that half belongs to the setup scripts in the gate repo (#184).
+    if ($failed.Count -gt 0) {
+        Add-CsaInternalTodo 5 ("Finish setting up {0}: setup stopped partway. Run this script again; if it stops again, send the debug log" -f ($failed -join ', '))
+    }
+    Show-ClaudeDesktopFirstRun
+}
+
+# Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
+# *-update). It must reach the person either way.
+function Add-CsaInternalTodo {
+    param([int]$Order, [string]$Title)
+    if (Has-Command 'Add-CsaTodo') {
+        if (Add-CsaTodo $Order $Title '-' '-') { return }
+    }
+    Write-Warn $Title
+}
+
+# Every internal setup registers with Claude Desktop only if %APPDATA%\Claude exists, and Desktop
+# creates its data folder the first time it opens. On a fresh machine Desktop was installed
+# moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
+#
+# Both places are checked, because the current Desktop is an MSIX package and Windows may keep a
+# package's data under LocalCache instead. If either exists, Desktop has been opened, and telling
+# the person to open it would be a to-do that never goes away. Which one it uses is unmeasured
+# (#184).
+function Show-ClaudeDesktopFirstRun {
+    # Without these it can't be answered, and it is only a reminder: never end the run over it.
+    # Plain strings, because Join-Path throws when the drive in the path isn't there.
+    if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
+    if (-not (Test-Path $env:APPDATA) -or -not (Test-Path $env:LOCALAPPDATA)) { return }
+    if (Test-Path "$env:APPDATA\Claude") { return }
+    if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
+    # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
+    $installed = Invoke-NativeOutput { winget list --id Anthropic.Claude --exact --accept-source-agreements }
+    if (-not $installed -or -not ($installed | Select-String -SimpleMatch 'Anthropic.Claude')) { return }
+    Add-CsaInternalTodo 15 'Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it'
 }
 
 # ── Plugin install ──────────────────────────────────────────────────
@@ -2544,13 +2581,29 @@ function Add-CsaTodo {
     }
 }
 
+# The ledger lives for one run, and always the run's own: a path already in the environment is what
+# an earlier run left in this window, because `irm ... | iex` leaves a script's functions and
+# environment behind. Exported, so the nested setup scripts append to the same file.
+function Open-CsaTodoLedger {
+    # First, so that the finally can only ever remove this run's own file.
+    Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
+    # Combine, not Join-Path, which throws when the drive isn't there and would end the run.
+    $env:CSA_TODO_FILE = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-todo-$([guid]::NewGuid().ToString('N')).tsv")
+}
+
+# From the finally, so an aborted run leaves nothing for the next script in the window to add to.
+function Close-CsaTodoLedger {
+    if ($env:CSA_TODO_FILE) { Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue }
+    Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
+}
+
 # Renders the ledger and removes it. Called last, after every nested script has had its say.
 function Show-CsaTodoList {
     if (-not $env:CSA_TODO_FILE) { return }
-    if (-not (Test-Path $env:CSA_TODO_FILE)) { return }
+    if (-not (Test-Path -LiteralPath $env:CSA_TODO_FILE)) { return }
 
     $records = @()
-    foreach ($line in (Get-Content $env:CSA_TODO_FILE -ErrorAction SilentlyContinue)) {
+    foreach ($line in (Get-Content -LiteralPath $env:CSA_TODO_FILE -ErrorAction SilentlyContinue)) {
         if (-not $line.Trim()) { continue }
         $f = $line -split "`t"
         if ($f.Count -lt 4) { continue }
@@ -2578,14 +2631,11 @@ function Show-CsaTodoList {
         $seen[$_.Raw] = $true
         return $true
     } | Sort-Object -Property Order, Seq)
-    Remove-Item $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
 
-    if ($records.Count -eq 0) {
-        Write-Host ""
-        Write-Success "Nothing left to do - everything is installed and signed in."
-        Write-Host ""
-        return
-    }
+    # Say nothing, above all not "nothing left to do": the file exists only once an item was being
+    # written, so an empty one means that failed, and whoever wrote it printed the item instead.
+    if ($records.Count -eq 0) { return }
 
     Write-Host ""
     Write-Host ("  What you need to do - {0} thing{1}" -f $records.Count,
@@ -2698,19 +2748,25 @@ function Show-Summary {
     # somebody else) come first: those are what a person installed this for.
     if (Has-Command gh) {
         if ((Invoke-NativeQuiet { gh auth status }) -ne 0) {
-            $null = Add-CsaTodo 40 'Sign in to GitHub' '-' 'gh auth login'
+            if (-not (Add-CsaTodo 40 'Sign in to GitHub' '-' 'gh auth login')) {
+                Write-Warn 'Sign in to GitHub: gh auth login'
+            }
         }
     }
     $summaryGitName  = Invoke-NativeOutput { git config --global user.name }
     $summaryGitEmail = Invoke-NativeOutput { git config --global user.email }
     if (-not $summaryGitName -or -not $summaryGitEmail) {
-        $null = Add-CsaTodo 41 'Tell Git who you are' '-' `
-            'git config --global user.name "Your Name"   (then user.email)'
+        $gitCommand = 'git config --global user.name "Your Name"   (then user.email)'
+        if (-not (Add-CsaTodo 41 'Tell Git who you are' '-' $gitCommand)) {
+            Write-Warn "Tell Git who you are: $gitCommand"
+        }
     }
     # Not conditional, because nothing here can detect it: the toggle lives in the 1Password
     # app's own settings and there is no CLI that reports its state before `op` works.
-    $null = Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' `
-        '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
+    $opSteps = '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
+    if (-not (Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' $opSteps)) {
+        Write-Warn "Turn on the 1Password CLI integration: $opSteps"
+    }
 
     # Reference, not steps. macOS removed the equivalents and recorded why: three lines telling
     # people to run a command named after the tool are not next steps, and the npm-update
@@ -2786,9 +2842,11 @@ function Main {
 }
 
 try {
+    Open-CsaTodoLedger
     Main
     $script:CsaCompleted = $true
 } finally {
+    Close-CsaTodoLedger
     Write-CsaStateSnapshot
     Write-CsaLogTail
     Show-CsaDebugHint

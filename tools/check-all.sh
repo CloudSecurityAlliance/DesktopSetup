@@ -158,6 +158,10 @@ check python3 tests/test_codex_migration.py
 step "the update plan says when its Homebrew list may be behind what brew update will see"
 check python3 tests/test_brew_outdated_plan.py
 
+step "a run that fails says so, in its exit status and in the closing list"
+check python3 tests/test_failures_are_reported.py
+check python3 tests/test_failures_are_reported.py --self-test
+
 step "the plan must cover what main() runs"
 check python3 tools/check-plan-covers-steps.py
 

@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-11-17T15:41Z"
+SCRIPT_VERSION="2026-12-21T20:09Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -271,11 +271,23 @@ csa_debug_hint() {
 # log exists precisely so somebody can report a failure. The one moment you need to know where
 # the log is, the script did not tell you. It also said nothing at all about having stopped: a
 # real run died mid-way and printed no error, no status, no pointer, and simply looked finished.
+#
+# A status of 0 is not enough to call a run finished. On macOS's /bin/bash 3.2, a `set -u` abort
+# (an unbound variable) reaches an EXIT trap with $? already 0, and the script then exits 0: a
+# crash that reports success (#200). So the last line of the script sets CSA_COMPLETED, and an
+# exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
+# the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
-  local status=$?
+  local status=$? why
+  why="exit $status"
+  if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
+    status=1
+    # No number: the 0 was wrong, and what really stopped it (a crash, a Ctrl-C) isn't known here.
+    why="before the end"
+  fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
-    warn "stopped early (exit $status). The last line above is where it got to."
+    warn "stopped early ($why). The last line above is where it got to."
     if [[ -z "${CSA_LOG:-}" ]]; then
       warn "no debug log was written — re-run with CSA_DEBUG=1 to get one."
     fi
@@ -286,11 +298,13 @@ csa_on_exit() {
     rm -rf "$CSA_REG_DIR" || true
   fi
   csa_debug_hint
-  return $status
+  exit "$status"
 }
 # csa_on_exit removes CSA_REG_DIR with rm -rf, so it is never taken from the environment: only
 # csa_registrations_dir sets it, to a directory mktemp made for this run.
 unset CSA_REG_DIR
+# Nor is CSA_COMPLETED: only this script's own last line may say that it finished.
+unset CSA_COMPLETED
 trap csa_on_exit EXIT
 
 
@@ -416,8 +430,8 @@ csa_lsof_release() {
 # That exit reaches the EXIT trap (csa_on_exit, which then says "stopped early") only when this
 # runs in the installer's own shell. main() runs it inside $(...), through check_running_tools:
 # there the exit is the subshell's, the installer dies of the same signal itself, and csa_on_exit
-# runs once, sees status 0, and prints nothing - as it does on a Ctrl-C during any $(...) in this
-# script (measured, bash 3.2).
+# runs once and sees status 0 - as it does on a Ctrl-C during any $(...) in this script (measured,
+# bash 3.2). It says "stopped early (before the end)" because the last line was not reached.
 #
 # Not by raising the signal again: on bash 3.2 a signal raised inside its own trap never reached
 # a trap put back there (measured).
@@ -2971,7 +2985,7 @@ setup_csa_internal_tools() {
   gh auth status >/dev/null 2>&1 || return 0
   gh api "repos/$CSA_MCP_GATE_REPO" >/dev/null 2>&1 || return 0
 
-  local name script
+  local name script stopped_setups=""
   # What the gate repo ACTUALLY holds. The loop below does `continue` on a script it cannot
   # fetch - deliberately, so one absent server does not stop the ones after it - which makes a
   # stale list produce NO OUTPUT AT ALL. The list is copied into six scripts and has drifted
@@ -3017,10 +3031,48 @@ setup_csa_internal_tools() {
     # should leave the closing summary to this one. Without it both printed "if anything above
     # went wrong, re-run with logging on", one after the other, which reads like a stutter and
     # gives two different instructions for the same thing ("<this script>" vs "the same command").
-    CSA_NESTED=1 CSA_PYTHON_PREFERRED="${CSA_PYTHON_PREFERRED:-}" bash -c "$script" || warn "CSA internal setup ($name) reported a problem (see above)"
+    CSA_NESTED=1 CSA_PYTHON_PREFERRED="${CSA_PYTHON_PREFERRED:-}" bash -c "$script" || {
+      warn "CSA internal setup ($name) reported a problem (see above)"
+      stopped_setups="${stopped_setups:+$stopped_setups, }${name%-setup.sh}"
+    }
   done
-  # Last, behind the same gate and after every setup above: the plan's registration repairs.
+  # Behind the same gate and after every setup above: the plan's registration repairs.
   repair_csa_registrations
+  # After those, so that where there is no to-do list these are the last thing on screen. The
+  # warning above scrolls away, and a setup that died partway has usually added its own "sign in"
+  # to-do already, so without this the server looks installed (#154). Order 5: before restarts
+  # and sign-ins, which may not work until the setup has finished.
+  if [[ -n "$stopped_setups" ]]; then
+    csa_internal_todo 5 "Finish setting up ${stopped_setups}: setup stopped partway. Run this script again; if it stops again, send the debug log"
+  fi
+  note_claude_desktop_first_run
+}
+
+# Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
+# *-update). It must reach the person either way.
+csa_internal_todo() {
+  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - -; then
+    return 0
+  fi
+  warn "$2"
+}
+
+# Claude Desktop creates its support folder the first time it opens, and every internal setup
+# registers with Desktop only if that folder exists. On a fresh machine Desktop was installed
+# moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
+# Once here, not in each setup: it is a fact about the machine, not about a server.
+note_claude_desktop_first_run() {
+  # Without HOME this can't be answered, and it is only a reminder: never end the run over it.
+  if [[ -z "${HOME:-}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "/Applications/Claude.app" && ! -d "$HOME/Applications/Claude.app" ]]; then
+    return 0
+  fi
+  if [[ -d "$HOME/Library/Application Support/Claude" ]]; then
+    return 0
+  fi
+  csa_internal_todo 15 "Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it"
 }
 
 # ── Plugin install ──────────────────────────────────────────────────
@@ -3241,9 +3293,10 @@ csa_todo_add() {
   if [[ -z "${CSA_TODO_FILE:-}" ]]; then
     return 1
   fi
-  # Never fail the run over the to-do list: an install that worked matters more than the note
-  # about it. `|| true` because this file runs under `set -e`.
-  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" >> "$CSA_TODO_FILE" 2>/dev/null || true
+  # A failed write returns 1, like no list at all, so the caller prints the instruction itself.
+  # Every caller tests the result or adds `|| true`: this file runs under `set -e`, and the run
+  # must never end over the to-do list. stderr goes first, or the failed >> prints its own error.
+  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" 2>/dev/null >> "$CSA_TODO_FILE" || return 1
   return 0
 }
 
@@ -3266,9 +3319,8 @@ csa_show_todo_list() {
   rm -f "$CSA_TODO_FILE"
 
   if [[ -z "$rendered" ]]; then
-    echo ""
-    success "Nothing left to do — everything is installed and signed in."
-    echo ""
+    # Say nothing, above all not "nothing left to do": the file exists only once an item was being
+    # written, so an empty one means that failed, and whoever wrote it printed the item instead.
     return 0
   fi
 
@@ -3392,13 +3444,16 @@ summary() {
   # 40+ so the servers' items (10 restart, 20 sign in, 30 needs somebody else) come first:
   # those are what a person installed this for. The re-run line is printed by the renderer.
   if has_command gh && ! gh auth status >/dev/null 2>&1; then
-    csa_todo_add 40 "Sign in to GitHub" - "gh auth login" || true
+    csa_todo_add 40 "Sign in to GitHub" - "gh auth login" \
+      || warn "Sign in to GitHub: gh auth login"
   fi
   if [[ -z "$(git config --global user.name 2>/dev/null)" ]] || [[ -z "$(git config --global user.email 2>/dev/null)" ]]; then
-    csa_todo_add 41 "Tell Git who you are" - 'git config --global user.name "Your Name"   (then user.email)' || true
+    csa_todo_add 41 "Tell Git who you are" - 'git config --global user.name "Your Name"   (then user.email)' \
+      || warn 'Tell Git who you are: git config --global user.name "Your Name"   (then user.email)'
   fi
   if needs_1password_integration; then
-    csa_todo_add 42 "Turn on the 1Password CLI integration" -       "1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it" || true
+    csa_todo_add 42 "Turn on the 1Password CLI integration" -       "1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it" \
+      || warn "Turn on the 1Password CLI integration: 1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it"
   fi
   echo ""
   echo "  To refresh plugin marketplaces:"
@@ -3480,3 +3535,5 @@ main() {
 }
 
 main "$@"
+# Must stay the last line: csa_on_exit calls any exit without it a failure (#200).
+CSA_COMPLETED=1

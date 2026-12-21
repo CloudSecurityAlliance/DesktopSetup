@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-11-17T15:41Z"
+SCRIPT_VERSION="2026-12-21T19:56Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -246,11 +246,23 @@ csa_debug_hint() {
 # log exists precisely so somebody can report a failure. The one moment you need to know where
 # the log is, the script did not tell you. It also said nothing at all about having stopped: a
 # real run died mid-way and printed no error, no status, no pointer, and simply looked finished.
+#
+# A status of 0 is not enough to call a run finished. On macOS's /bin/bash 3.2, a `set -u` abort
+# (an unbound variable) reaches an EXIT trap with $? already 0, and the script then exits 0: a
+# crash that reports success (#200). So the last line of the script sets CSA_COMPLETED, and an
+# exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
+# the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
-  local status=$?
+  local status=$? why
+  why="exit $status"
+  if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
+    status=1
+    # No number: the 0 was wrong, and what really stopped it (a crash, a Ctrl-C) isn't known here.
+    why="before the end"
+  fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
-    warn "stopped early (exit $status). The last line above is where it got to."
+    warn "stopped early ($why). The last line above is where it got to."
     if [[ -z "${CSA_LOG:-}" ]]; then
       warn "no debug log was written — re-run with CSA_DEBUG=1 to get one."
     fi
@@ -261,11 +273,13 @@ csa_on_exit() {
     rm -rf "$CSA_REG_DIR" || true
   fi
   csa_debug_hint
-  return $status
+  exit "$status"
 }
 # csa_on_exit removes CSA_REG_DIR with rm -rf, so it is never taken from the environment: only
 # csa_registrations_dir sets it, to a directory mktemp made for this run.
 unset CSA_REG_DIR
+# Nor is CSA_COMPLETED: only this script's own last line may say that it finished.
+unset CSA_COMPLETED
 trap csa_on_exit EXIT
 
 
@@ -799,7 +813,7 @@ setup_csa_internal_tools() {
   gh auth status >/dev/null 2>&1 || return 0
   gh api "repos/$CSA_MCP_GATE_REPO" >/dev/null 2>&1 || return 0
 
-  local name script
+  local name script stopped_setups=""
   # What the gate repo ACTUALLY holds. The loop below does `continue` on a script it cannot
   # fetch - deliberately, so one absent server does not stop the ones after it - which makes a
   # stale list produce NO OUTPUT AT ALL. The list is copied into six scripts and has drifted
@@ -844,10 +858,48 @@ setup_csa_internal_tools() {
     # should leave the closing summary to this one. Without it both printed "if anything above
     # went wrong, re-run with logging on", one after the other, which reads like a stutter and
     # gives two different instructions for the same thing ("<this script>" vs "the same command").
-    CSA_NESTED=1 CSA_PYTHON_PREFERRED="${CSA_PYTHON_PREFERRED:-}" bash -c "$script" || warn "CSA internal setup ($name) reported a problem (see above)"
+    CSA_NESTED=1 CSA_PYTHON_PREFERRED="${CSA_PYTHON_PREFERRED:-}" bash -c "$script" || {
+      warn "CSA internal setup ($name) reported a problem (see above)"
+      stopped_setups="${stopped_setups:+$stopped_setups, }${name%-setup.sh}"
+    }
   done
-  # Last, behind the same gate and after every setup above: the plan's registration repairs.
+  # Behind the same gate and after every setup above: the plan's registration repairs.
   repair_csa_registrations
+  # After those, so that where there is no to-do list these are the last thing on screen. The
+  # warning above scrolls away, and a setup that died partway has usually added its own "sign in"
+  # to-do already, so without this the server looks installed (#154). Order 5: before restarts
+  # and sign-ins, which may not work until the setup has finished.
+  if [[ -n "$stopped_setups" ]]; then
+    csa_internal_todo 5 "Finish setting up ${stopped_setups}: setup stopped partway. Run this script again; if it stops again, send the debug log"
+  fi
+  note_claude_desktop_first_run
+}
+
+# Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
+# *-update). It must reach the person either way.
+csa_internal_todo() {
+  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - -; then
+    return 0
+  fi
+  warn "$2"
+}
+
+# Claude Desktop creates its support folder the first time it opens, and every internal setup
+# registers with Desktop only if that folder exists. On a fresh machine Desktop was installed
+# moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
+# Once here, not in each setup: it is a fact about the machine, not about a server.
+note_claude_desktop_first_run() {
+  # Without HOME this can't be answered, and it is only a reminder: never end the run over it.
+  if [[ -z "${HOME:-}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "/Applications/Claude.app" && ! -d "$HOME/Applications/Claude.app" ]]; then
+    return 0
+  fi
+  if [[ -d "$HOME/Library/Application Support/Claude" ]]; then
+    return 0
+  fi
+  csa_internal_todo 15 "Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it"
 }
 
 # ── Preflight ───────────────────────────────────────────────────────
@@ -918,3 +970,5 @@ main() {
 }
 
 main "$@"
+# Must stay the last line: csa_on_exit calls any exit without it a failure (#200).
+CSA_COMPLETED=1
