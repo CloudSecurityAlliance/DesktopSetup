@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:47Z"
+SCRIPT_VERSION="2026-12-21T20:49Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -935,6 +935,124 @@ note_claude_desktop_first_run() {
   csa_internal_todo 15 "Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it"
 }
 
+# ── CSA tools their setups will rebuild (#199) ──
+# KEEP IN SYNC with macos-ai-tools.sh (tools/check-duplication.py).
+
+# $1 pyvenv.cfg, $2 key. Prints the value - everything after the first "=", trimmed, inner
+# spaces kept, because a home path may contain one - or exits 1. `uv venv` writes version_info,
+# `python -m venv` writes version.
+venv_cfg_get() {
+  local line key val
+  if [[ ! -f "$1" ]]; then
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" != *=* ]]; then
+      continue
+    fi
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    if [[ "$key" == "$2" ]]; then
+      val="${line#*=}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      printf '%s\n' "$val"
+      return 0
+    fi
+  done < "$1"
+  return 1
+}
+
+# $1 a venv directory. Prints the ONE reason it must be rebuilt and exits 0; exits 1, silently,
+# when it is absent or sound. Sound: bin/python3 runs, is CSA_PYTHON_PREFERRED, is the standard
+# build, and was not recorded on a Homebrew Cellar path.
+#
+# A dangling bin/python3 - its interpreter deleted, so -L is true and -x false - is BROKEN, never
+# absent. The Cellar test reads the RECORDED path, never realpath: the first symlink hop out of
+# the venv, or pyvenv.cfg's home. Homebrew's opt/python@X.Y is stable across `brew upgrade` though
+# its realpath is in the Cellar; only a recorded path containing /Cellar/ is deleted by the next
+# upgrade.
+venv_rebuild_reason() {
+  local dir="${1%/}" got cur hop rec="" home="" n=0
+  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+    return 1
+  fi
+  if [[ ! -x "$dir/bin/python3" ]]; then
+    echo "its Python no longer exists"
+    return 0
+  fi
+  got="$("$dir/bin/python3" -I -c 'import sys, sysconfig; print("%d.%d" % sys.version_info[:2], 1 if sysconfig.get_config_var("Py_GIL_DISABLED") else 0)' 2>/dev/null)" || got=""
+  case "$got" in
+    [0-9]*.[0-9]*" "[01]) ;;
+    *)
+      echo "its Python does not run"
+      return 0
+      ;;
+  esac
+  if [[ "${got% *}" != "$CSA_PYTHON_PREFERRED" ]]; then
+    echo "it is Python ${got% *}, not ${CSA_PYTHON_PREFERRED}"
+    return 0
+  fi
+  if [[ "${got#* }" != "0" ]]; then
+    echo "it is the free-threaded build"
+    return 0
+  fi
+  cur="$dir/bin/python3"
+  while [[ -L "$cur" && $n -lt 16 ]]; do
+    hop="$(readlink "$cur")" || break
+    case "$hop" in
+      /*) ;;
+      *) hop="${cur%/*}/$hop" ;;
+    esac
+    case "$hop" in
+      "$dir"/*) cur="$hop" ;;
+      *)
+        rec="$hop"
+        break
+        ;;
+    esac
+    n=$((n + 1))
+  done
+  home="$(venv_cfg_get "$dir/pyvenv.cfg" home)" || home=""
+  if [[ "$rec" == */Cellar/* || "$home" == */Cellar/* ]]; then
+    echo "it is built on a Homebrew Cellar path, which the next brew upgrade deletes"
+    return 0
+  fi
+  return 1
+}
+
+# The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
+# `uv tool dir`) whose interpreter must be replaced, one "<tool>: <reason>" line each, for the
+# Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
+# and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
+# the private gate repo's setup scripts do the rebuilding. The test is the venv's, by the same
+# recorded-path rule, in the tool's wording.
+csa_tool_repairs() {
+  local dir setup tool reason
+  if ! has_command uv; then
+    return 0
+  fi
+  dir="$(uv tool dir 2>/dev/null)" || dir=""
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    return 0
+  fi
+  for setup in "${CSA_INTERNAL_SETUPS[@]}"; do
+    tool="$dir/${setup%-setup.sh}"
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
+      continue
+    fi
+    if reason="$(venv_rebuild_reason "$tool")"; then
+      case "$reason" in
+        "it is Python "*) reason="${reason%%,*}" ;;
+        *Cellar*) reason="it is on a Homebrew Cellar path" ;;
+      esac
+      printf '%s: %s\n' "${tool##*/}" "$reason"
+    fi
+  done
+  return 0
+}
+
 # ── Preflight ───────────────────────────────────────────────────────
 
 preflight() {
@@ -956,6 +1074,15 @@ preflight() {
     for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
       echo "                       ${setup_name%-setup.sh}"
     done
+    # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
+    # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
+    local tool_repairs tool_fix
+    tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
+    while IFS= read -r tool_fix; do
+      if [[ -n "$tool_fix" ]]; then
+        echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
+      fi
+    done <<< "$tool_repairs"
     # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
     # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
     csa_registrations_preview

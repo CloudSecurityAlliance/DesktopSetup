@@ -165,6 +165,8 @@ check python3 tests/test_install_command.py --self-test
 step "a leftover SSH rule does not stop the marketplaces"
 check python3 tests/test_marketplace_https.py
 check python3 tests/test_marketplace_https.py --self-test
+check python3 tests/test_brew_access.py
+check python3 tests/test_brew_access.py --self-test
 
 step "a run that fails says so, in its exit status and in the closing list"
 check python3 tests/test_failures_are_reported.py

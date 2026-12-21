@@ -63,6 +63,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 AI = ROOT / "scripts" / "macos-ai-tools.sh"
 UPD = ROOT / "scripts" / "macos-update.sh"
+PLUG = ROOT / "scripts" / "macos-plugins.sh"
 THIS = pathlib.Path(__file__).resolve()
 PY = sys.executable
 
@@ -1556,8 +1557,19 @@ def tool_repair_cases(root: pathlib.Path) -> None:
     make_venv(tools2 / "csa-zendesk", str(w2.std()), style="uv", xy=PREF)
     out, err, rc = w2.run("csa_tool_repairs")
     check(rc == 0 and out == "", "a sound tool is not listed", show(out, err, rc))
-    pre = code_only(extract("preflight"))
-    check("csa_tool_repairs" in pre, "the Internal MCP servers row lists them")
+    for script in (AI, UPD, PLUG):
+        check("csa_tool_repairs" in code_only(extract("preflight", script)),
+              f"{script.name}: the Internal MCP servers row lists them (#199)")
+    # -plugins has none of the other venv code, so what it copied has to be enough by itself.
+    alone = "\n".join(["set -euo pipefail", assignment("CSA_PYTHON_PREFERRED", PLUG),
+                       assignment("CSA_INTERNAL_SETUPS", PLUG)]
+                      + [extract(n, PLUG) for n in ("has_command", "venv_cfg_get", "venv_rebuild_reason",
+                                                    "csa_tool_repairs")] + ["csa_tool_repairs"])
+    p = subprocess.run([shutil.which("bash") or "bash", "-c", alone], capture_output=True, text=True, timeout=60,
+                       env={"PATH": f"{w.bin}:{w.tools}", "HOME": str(w.home)})
+    check(p.returncode == 0 and set(p.stdout.splitlines()) == want,
+          "macos-plugins.sh finds the same ones with only what it carries",
+          show(p.stdout, p.stderr, p.returncode))
 
 
 def plan_cases(root: pathlib.Path) -> None:

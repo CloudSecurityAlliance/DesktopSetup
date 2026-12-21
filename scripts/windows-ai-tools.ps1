@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:47Z"
+$ScriptVersion = "2026-12-21T20:49Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -987,6 +987,29 @@ function Test-PythonStoreStub {
 
 # ── Preflight ───────────────────────────────────────────────────────
 
+# The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
+# the setups' own test on Windows: no importable package, or a Python other than the CSA one, both read
+# from the tool's folder. Read-only.
+function Get-CsaToolRepairs {
+    if (-not (Has-Command uv)) { return }
+    $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
+    if (-not $root -or -not (Test-Path -LiteralPath $root)) { return }
+    foreach ($setupName in $CSA_INTERNAL_SETUPS) {
+        $tool = $setupName -replace '-setup\.ps1$', ''
+        $dir = Join-Path $root $tool
+        $cfg = Join-Path $dir 'pyvenv.cfg'
+        if (-not (Test-Path -LiteralPath $cfg)) { continue }
+        $found = [regex]::Match("$(Get-Content -LiteralPath $cfg -Raw)", '(?m)^version_info\s*=\s*(\d+\.\d+)')
+        if (-not $found.Success) { continue }
+        $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $packages) {
+            "${tool}: its package is missing"
+        } elseif ($found.Groups[1].Value -ne $CsaPythonPreferred) {
+            "${tool}: it is Python $($found.Groups[1].Value)"
+        }
+    }
+}
+
 function Show-Preflight {
     Detect-Migrations
 
@@ -1176,6 +1199,11 @@ function Show-Preflight {
     Write-Host "  Internal MCP servers install/upgrade $($CSA_INTERNAL_SETUPS.Count) servers if your GitHub account has CSA-Internal access"
     foreach ($setupName in $CSA_INTERNAL_SETUPS) {
         Write-Host "                       $($setupName -replace '-setup\.ps1$', '')"
+    }
+    # Each CSA tool the setups above will rebuild, and why (#199). Read-only, like the rest of the plan.
+    foreach ($repair in @(Get-CsaToolRepairs)) {
+        $tool, $why = $repair -split ': ', 2
+        Write-Host "                       rebuild $tool on Python ${CsaPythonPreferred}: $why"
     }
     Write-Host "                       each prints what it may do before it is used"
 

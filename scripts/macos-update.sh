@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:47Z"
+SCRIPT_VERSION="2026-12-21T20:49Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -513,6 +513,40 @@ brew_outdated_plan() {
   fi
 }
 
+# ── CSA tools their setups will rebuild (#199) ──
+# KEEP IN SYNC with macos-ai-tools.sh (tools/check-duplication.py).
+
+# The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
+# `uv tool dir`) whose interpreter must be replaced, one "<tool>: <reason>" line each, for the
+# Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
+# and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
+# the private gate repo's setup scripts do the rebuilding. The test is the venv's, by the same
+# recorded-path rule, in the tool's wording.
+csa_tool_repairs() {
+  local dir setup tool reason
+  if ! has_command uv; then
+    return 0
+  fi
+  dir="$(uv tool dir 2>/dev/null)" || dir=""
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    return 0
+  fi
+  for setup in "${CSA_INTERNAL_SETUPS[@]}"; do
+    tool="$dir/${setup%-setup.sh}"
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
+      continue
+    fi
+    if reason="$(venv_rebuild_reason "$tool")"; then
+      case "$reason" in
+        "it is Python "*) reason="${reason%%,*}" ;;
+        *Cellar*) reason="it is on a Homebrew Cellar path" ;;
+      esac
+      printf '%s: %s\n' "${tool##*/}" "$reason"
+    fi
+  done
+  return 0
+}
+
 preflight() {
   ensure_brew_in_path
 
@@ -523,6 +557,7 @@ preflight() {
   # Homebrew
   if has_command brew; then
     brew_outdated_plan
+    brew_access_plan
   else
     echo "  Homebrew: not installed (skipping)"
   fi
@@ -584,6 +619,15 @@ preflight() {
     for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
       echo "                       ${setup_name%-setup.sh}"
     done
+    # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
+    # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
+    local tool_repairs tool_fix
+    tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
+    while IFS= read -r tool_fix; do
+      if [[ -n "$tool_fix" ]]; then
+        echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
+      fi
+    done <<< "$tool_repairs"
     # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
     # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
     csa_registrations_preview
@@ -600,9 +644,69 @@ preflight() {
 
 # ── Update steps ────────────────────────────────────────────────────
 
+# Homebrew's folders that belong to another account, which this one can't write to, one per line (#82).
+# A second account on a Mac finds the first one's Homebrew, and every install then fails. On Apple
+# silicon that is /opt/homebrew as a whole. On Intel /usr/local is not Homebrew's own, so there it is
+# only the folders in it that Homebrew needs. One this account owns is left for brew to explain.
+brew_unwritable() {
+  local prefix repo dir
+  if ! has_command brew; then return 0; fi
+  prefix="$(brew --prefix 2>/dev/null)" || return 0
+  repo="$(brew --repository 2>/dev/null)" || return 0
+  if [[ "$repo" == "$prefix" && ! -w "$prefix" && ! -O "$prefix" ]]; then
+    printf '%s\n' "$prefix"
+    return 0
+  fi
+  for dir in "$repo" "$prefix"/{Caskroom,Cellar,Frameworks,bin,etc,include,lib,opt,sbin,share,var}; do
+    if [[ -d "$dir" && ! -w "$dir" && ! -O "$dir" ]]; then printf '%s\n' "$dir"; fi
+  done
+  return 0
+}
+
+# The arguments are the folders. Homebrew's own advice, as one line to paste.
+brew_access_command() {
+  printf 'sudo chown -R'
+  printf ' %q' "$(id -un)" "$@"
+}
+
+# The plan's rows for repair_brew_access. Nothing when there is nothing to repair.
+brew_access_plan() {
+  local dirs=() dir owner
+  while IFS= read -r dir; do
+    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
+  done <<< "$(brew_unwritable)"
+  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
+  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
+  owner="$(ls -ld "${dirs[0]}/" 2>/dev/null | awk '{print $3}')" || owner=""
+  echo "                      it belongs to ${owner:-another account}, and this account can't write to it, so this runs first:"
+  echo "                        $(brew_access_command "${dirs[@]}")"
+  echo "                      it asks for your Mac password. ${owner:-The other account} can then no longer install or update with it"
+}
+
+# Make Homebrew this account's, as the plan said. Not a reason to stop when it can't be done: each
+# Homebrew step reports its own failure, and what doesn't need Homebrew still runs.
+repair_brew_access() {
+  local dirs=() dir cmd ask=()
+  while IFS= read -r dir; do
+    if [[ -n "$dir" ]]; then dirs+=("$dir"); fi
+  done <<< "$(brew_unwritable)"
+  if [[ ${#dirs[@]} -eq 0 ]]; then return 0; fi
+  cmd="$(brew_access_command "${dirs[@]}")"
+  info "Making Homebrew writable for this account: $cmd"
+  if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
+  # ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
+  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "${dirs[@]}" && [[ -z "$(brew_unwritable)" ]]; then
+    success "Homebrew is writable now"
+    return 0
+  fi
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: $cmd"
+  return 0
+}
+
 update_brew() {
   if ! has_command brew; then return 0; fi
 
+  repair_brew_access
   info "Updating Homebrew"
   brew update || warn "brew update failed; continuing"
 

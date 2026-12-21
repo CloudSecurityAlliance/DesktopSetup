@@ -361,8 +361,10 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   - **Enforced on macOS for the interpreter the installer names** (`find_csa_python`, above),
     and for `~/.default_venv`, which is rebuilt off 3.14t (below). The CSA tools already on
     3.14t are rebuilt by the private gate repo's setup scripts; `csa_tool_repairs` lists them,
-    and why, in the plan's Internal MCP servers row - only the tools a `CSA_INTERNAL_SETUPS`
-    entry owns, because a setup rebuilds nothing else. Windows is #184.
+    and why, in the plan's Internal MCP servers row of all three scripts that run those setups - only
+    the tools a `CSA_INTERNAL_SETUPS` entry owns, because a setup rebuilds nothing else. On Windows
+    `Get-CsaToolRepairs` lists what the setups there rebuild: a tool on another Python version, or
+    with its package missing. They do not look for 3.14t yet (#184).
 - **Node's floor is derived from the consumer that asks for most, never picked:** **22**, from
   Wrangler's `engines.node`. Enforced on both platforms.
 - **Node is pinned to the LTS line on both platforms**
@@ -788,6 +790,15 @@ window, so `windows-ai-tools.ps1` always makes its own list and removes it in it
 other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a list nobody shows.
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
+
+### A Homebrew that belongs to another account
+
+A second account on a Mac finds the first one's Homebrew, can't write to it, and every install fails
+([#82](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/82)). `brew_access_plan` names the
+owner and the exact `sudo chown` in the plan, and `repair_brew_access` runs it before the first
+`brew update`. **It takes Homebrew away from the other account**, so it is never run without its row in
+the plan. On Intel it never touches `/usr/local` itself, only Homebrew's folders in it. Tests:
+`tests/test_brew_access.py`.
 
 ### Marketplaces and a leftover SSH rule
 
