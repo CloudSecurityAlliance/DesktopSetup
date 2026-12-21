@@ -316,7 +316,8 @@ def gemini():
     s = Settings(path)
     own = s.section(*names[:-1])
     if system.section(*names[:-1]):
-        return "note", f"how long conversations are kept is set for this whole computer, in {system.shown}. Left alone", None
+        return "note", (f"how long conversations are kept is set in {system.shown}, which outranks yours when "
+                        "Gemini CLI reads it. Left alone"), None
     # Gemini CLI skips system-defaults.json unless its owner and permissions pass a check of its own,
     # so the person's settings are judged both ways, and changed only when both agree (#203).
     found = judge(s, own, names)
