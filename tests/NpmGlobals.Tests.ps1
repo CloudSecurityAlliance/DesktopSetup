@@ -55,6 +55,7 @@ BeforeAll {
     # The stand-in for npm. Records each call as one line of flattened arguments (an array
     # variable reaches a native command as separate arguments, but a function sees it as one),
     # answers `outdated` from $global:NpmOutdatedText, and sets $LASTEXITCODE as npm would.
+    $script:SavedNpm = ${function:npm}   # a wrapper the session already had, put back at the end
     function global:npm {
         $flat = @()
         foreach ($a in $args) { foreach ($x in @($a)) { $flat += "$x" } }
@@ -82,6 +83,7 @@ BeforeAll {
 
 AfterAll {
     Remove-Item function:npm -ErrorAction SilentlyContinue
+    if ($script:SavedNpm) { Set-Item function:global:npm $script:SavedNpm }
     Remove-Variable NpmCalls, NpmOutdatedText, NpmOutdatedExit, NpmInstallExit -Scope Global -ErrorAction SilentlyContinue
 }
 

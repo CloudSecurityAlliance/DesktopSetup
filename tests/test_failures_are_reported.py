@@ -239,8 +239,9 @@ def a_setup_that_dies_is_in_the_closing_list(texts: dict) -> None:
            f"the failed setup is not first in the list: {after_repair(out)}")
     for name in WITH_SETUPS[1:]:
         out = closing(texts, name, dies=("csa-two-setup.sh",))
-        expect("WARN Finish setting up csa-two:" in after_repair(out),
-               f"{name}: keeps no list, and did not say it at the end: {after_repair(out)}")
+        end = after_repair(out).strip().split("\n")
+        expect(len(end) == 1 and end[0].startswith("WARN Finish setting up csa-two:"),
+               f"{name}: keeps no list, and that was not the last thing it said: {end}")
 
 
 def a_list_that_cannot_be_written_still_warns(texts: dict) -> None:
@@ -249,6 +250,15 @@ def a_list_that_cannot_be_written_still_warns(texts: dict) -> None:
     rc, out = run("\n".join(parts) + 'csa_internal_todo 5 "DO THIS"\necho AFTER\n',
                   {"CSA_TODO_FILE": "/dev/null/missing"})
     expect(rc == 0 and out.split("\n")[:2] == ["WARN DO THIS", "AFTER"], f"exit {rc}: {out}")
+
+
+def no_instruction_is_thrown_away(texts: dict) -> None:
+    """csa_todo_add returns 1 when the item reached no list; `|| true` would lose it silently."""
+    for name, text in texts.items():
+        joined = text.replace("\\\n", " ")
+        lost = [ln.strip() for ln in joined.split("\n")
+                if re.search(r"\bcsa_todo_add \d", ln) and re.search(r"\|\|\s*(true|:)\s*$", ln)]
+        expect(not lost, f"{name}: a failed write loses this: {lost}")
 
 
 def no_home_does_not_end_the_run(texts: dict) -> None:
@@ -285,7 +295,7 @@ def a_desktop_never_opened_is_mentioned(texts: dict) -> None:
 CASES = (unbound_variable_is_a_failure, ended_early_with_status_0, a_failure_keeps_its_own_status,
          a_finished_run_is_a_success, the_environment_cannot_claim_success,
          an_unknown_cause_gets_no_number, a_list_that_cannot_be_written_still_warns,
-         no_home_does_not_end_the_run, each_script_ends_by_saying_it_finished, a_setup_that_dies_is_in_the_closing_list,
+         no_instruction_is_thrown_away, no_home_does_not_end_the_run, each_script_ends_by_saying_it_finished, a_setup_that_dies_is_in_the_closing_list,
          every_setup_that_dies_is_named, nothing_is_said_when_nothing_failed,
          a_desktop_never_opened_is_mentioned)
 
@@ -304,6 +314,8 @@ MUTATIONS = (
      "unset CSA_COMPLETED\n", ""),
     (a_list_that_cannot_be_written_still_warns, "ignore a failed write to the list",
      '2>/dev/null >> "$CSA_TODO_FILE" || return 1\n', '2>/dev/null >> "$CSA_TODO_FILE" || true\n'),
+    (no_instruction_is_thrown_away, "drop the GitHub sign-in when the list can't be written",
+     '|| warn "Sign in to GitHub: gh auth login"', "|| true"),
     (no_home_does_not_end_the_run, "assume HOME is set",
      '  if [[ -z "${HOME:-}" ]]; then\n    return 0\n  fi\n', ""),
     (each_script_ends_by_saying_it_finished, "do something after the last line",

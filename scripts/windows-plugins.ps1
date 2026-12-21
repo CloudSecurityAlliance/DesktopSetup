@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T19:56Z"
+$ScriptVersion = "2026-12-21T20:00Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -1062,6 +1062,9 @@ function Main {
 }
 
 try {
+    # This script shows no to-do list. A path here is what windows-ai-tools.ps1 left in this
+    # window, and an item added to it would never be seen; without it, each one is a warning.
+    Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
     Main
     $script:CsaCompleted = $true
 } finally {

@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T20:00Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -3445,13 +3445,16 @@ summary() {
   # 40+ so the servers' items (10 restart, 20 sign in, 30 needs somebody else) come first:
   # those are what a person installed this for. The re-run line is printed by the renderer.
   if has_command gh && ! gh auth status >/dev/null 2>&1; then
-    csa_todo_add 40 "Sign in to GitHub" - "gh auth login" || true
+    csa_todo_add 40 "Sign in to GitHub" - "gh auth login" \
+      || warn "Sign in to GitHub: gh auth login"
   fi
   if [[ -z "$(git config --global user.name 2>/dev/null)" ]] || [[ -z "$(git config --global user.email 2>/dev/null)" ]]; then
-    csa_todo_add 41 "Tell Git who you are" - 'git config --global user.name "Your Name"   (then user.email)' || true
+    csa_todo_add 41 "Tell Git who you are" - 'git config --global user.name "Your Name"   (then user.email)' \
+      || warn 'Tell Git who you are: git config --global user.name "Your Name"   (then user.email)'
   fi
   if needs_1password_integration; then
-    csa_todo_add 42 "Turn on the 1Password CLI integration" -       "1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it" || true
+    csa_todo_add 42 "Turn on the 1Password CLI integration" -       "1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it" \
+      || warn "Turn on the 1Password CLI integration: 1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it"
   fi
   echo ""
   echo "  To refresh plugin marketplaces:"

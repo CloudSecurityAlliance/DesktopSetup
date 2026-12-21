@@ -51,6 +51,9 @@ BeforeAll {
         'csa-two-setup.ps1'   = '$global:Ran += "two"; throw "it broke"'
         'csa-three-setup.ps1' = '$global:Ran += "three"'
     }
+    # Wrappers the session already had, put back at the end.
+    $script:SavedGh = ${function:gh}
+    $script:SavedWinget = ${function:winget}
     function global:gh {
         $flat = @(); foreach ($a in $args) { foreach ($x in @($a)) { $flat += "$x" } }
         $global:LASTEXITCODE = 0
@@ -65,6 +68,8 @@ BeforeAll {
 
 AfterAll {
     Remove-Item function:gh, function:winget -ErrorAction SilentlyContinue
+    if ($script:SavedGh) { Set-Item function:global:gh $script:SavedGh }
+    if ($script:SavedWinget) { Set-Item function:global:winget $script:SavedWinget }
     Remove-Variable GhSetups, Ran, WingetText, WingetCalls -Scope Global -ErrorAction SilentlyContinue
 }
 
@@ -151,7 +156,7 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
 
 Describe 'windows-ai-tools.ps1: the real to-do list' {
     BeforeAll {
-        foreach ($text in (Get-FunctionClosure -Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1" -Roots @('Add-CsaInternalTodo', 'Add-CsaTodo', 'Show-CsaTodoList', 'Close-CsaTodoLedger'))) {
+        foreach ($text in (Get-FunctionClosure -Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1" -Roots @('Add-CsaInternalTodo', 'Add-CsaTodo', 'Show-CsaTodoList'))) {
             . ([scriptblock]::Create($text))
         }
         $CsaLog = $null
@@ -162,7 +167,6 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
 
     BeforeEach {
         $env:CSA_TODO_FILE = Join-Path $TestDrive 'todo.tsv'
-        $script:CsaOwnsTodoFile = $true
         $script:Shown = @()
         Mock Write-Host { $script:Shown += "$Object" }
         Mock Write-Warn {}
@@ -176,16 +180,57 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
         Should -Invoke Write-Warn -Times 0 -Exactly
     }
 
-    It 'leaves no list behind for the next script in the same window, which then warns' {
-        Close-CsaTodoLedger
-        $env:CSA_TODO_FILE | Should -BeNullOrEmpty
-        Add-CsaInternalTodo 5 'Finish setting up csa-two'
-        Should -Invoke Write-Warn -Times 1 -Exactly
+    It 'throws away no item that could not be written to the list' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1").Path, [ref]$null, [ref]$null)
+        $lost = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq '$null' -and "$($args[0].Right)" -match '^Add-CsaTodo ' }, $true)
+        @($lost | ForEach-Object { "$_" }) | Should -BeNullOrEmpty
+    }
+}
+
+# The real last statement of each script, with Main replaced. `irm ... | iex` runs all three in the
+# person's own window, so what one leaves behind the next one finds.
+Describe '<_>: the to-do list belongs to one run' -ForEach @('windows-ai-tools.ps1', 'windows-plugins.ps1', 'windows-update.ps1') {
+    BeforeAll {
+        $path = (Resolve-Path "$PSScriptRoot/../scripts/$_").Path
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+        $last = $ast.EndBlock.Statements[-1]
+        $last | Should -BeOfType [System.Management.Automation.Language.TryStatementAst]
+        $script:Ending = [scriptblock]::Create($last.Extent.Text)
+        $script:KeepsList = $_ -eq 'windows-ai-tools.ps1'
+        if ($script:KeepsList) {
+            foreach ($text in (Get-FunctionClosure -Path $path -Roots @('Open-CsaTodoLedger', 'Close-CsaTodoLedger'))) {
+                . ([scriptblock]::Create($text))
+            }
+        }
+        $script:MainEnds = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Main' }, $true))[0].Body.EndBlock.Statements[-1].Extent.Text
+        function script:Main { $script:During = $env:CSA_TODO_FILE; if ($script:MainThrows) { throw 'it broke' } }
+        function script:Write-CsaStateSnapshot {}
+        function script:Write-CsaLogTail {}
+        function script:Show-CsaDebugHint {}
+        $script:SavedTodo = $env:CSA_TODO_FILE
     }
 
-    It 'leaves alone a list that another script made' {
-        $script:CsaOwnsTodoFile = $false
-        Close-CsaTodoLedger
-        $env:CSA_TODO_FILE | Should -Not -BeNullOrEmpty
+    AfterAll { if ($script:SavedTodo) { $env:CSA_TODO_FILE = $script:SavedTodo } else { Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue } }
+
+    BeforeEach {
+        $script:Stale = Join-Path $TestDrive 'left-by-an-earlier-run.tsv'
+        $env:CSA_TODO_FILE = $script:Stale
+        $script:During = 'Main did not run'
+    }
+
+    It 'never adds to a list an earlier run left, and leaves none itself (aborted: <_>)' -ForEach @($false, $true) {
+        $script:MainThrows = $_
+        if ($_) { { & $script:Ending } | Should -Throw 'it broke' } else { & $script:Ending }
+        if ($script:KeepsList) {
+            $script:During | Should -Not -BeNullOrEmpty
+            $script:During | Should -Not -Be $script:Stale
+        } else {
+            $script:During | Should -BeNullOrEmpty
+        }
+        $env:CSA_TODO_FILE | Should -BeNullOrEmpty
+    }
+
+    It 'has nothing after the closing list or the setups in Main' {
+        $script:MainEnds | Should -Be $(if ($script:KeepsList) { 'Show-CsaTodoList' } else { 'Invoke-CSAInternalSetup' })
     }
 }

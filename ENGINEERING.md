@@ -783,6 +783,10 @@ instruction itself. That is not an edge case — `*-plugins` is the recommended 
 Windows user once missed "restart Claude Desktop" entirely because three calls in one script
 discarded that return.
 
+**On Windows the list belongs to one run.** `irm ... | iex` leaves functions and environment in the
+window, so `windows-ai-tools.ps1` always makes its own list and removes it in its `finally`, and the
+other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a list nobody shows.
+
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
 
 ### A run that fails says so

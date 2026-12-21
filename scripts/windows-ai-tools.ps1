@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T19:56Z"
+$ScriptVersion = "2026-12-21T20:00Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -180,13 +180,6 @@ $CsaLog = $null
 # otherwise tell a completed run from an aborted one.
 $script:CsaCompleted = $false
 
-# The to-do ledger lives for one run. Created here, before anything can discover a to-do, and
-# exported so the nested setup scripts - separate processes on POSIX, a child scope here - can
-# append to the same file. Deleted by Show-CsaTodoList after it renders.
-if (-not $env:CSA_TODO_FILE) {
-    $env:CSA_TODO_FILE = Join-Path ([System.IO.Path]::GetTempPath()) ("csa-todo-$PID.tsv")
-    $script:CsaOwnsTodoFile = $true
-}
 if ($CsaDebug) {
     if ($env:CSA_LOG) {
         $CsaLog = $env:CSA_LOG
@@ -2586,23 +2579,26 @@ function Add-CsaTodo {
     }
 }
 
-# Forget the ledger this run made. Run with `irm ... | iex`, a script's functions and environment
-# stay in the window, so windows-plugins.ps1 or windows-update.ps1 run there next would find
-# Add-CsaTodo and this path, and add to a list that neither of them ever shows.
+# The ledger lives for one run, and always the run's own: a path already in the environment is what
+# an earlier run left in this window, because `irm ... | iex` leaves a script's functions and
+# environment behind. Exported, so the nested setup scripts append to the same file.
+function Open-CsaTodoLedger {
+    $env:CSA_TODO_FILE = Join-Path ([System.IO.Path]::GetTempPath()) ("csa-todo-{0}.tsv" -f [guid]::NewGuid().ToString('N'))
+}
+
+# From the finally, so an aborted run leaves nothing for the next script in the window to add to.
 function Close-CsaTodoLedger {
-    if (-not $script:CsaOwnsTodoFile) { return }
-    if ($env:CSA_TODO_FILE) { Remove-Item $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue }
+    if ($env:CSA_TODO_FILE) { Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue }
     Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
-    $script:CsaOwnsTodoFile = $false
 }
 
 # Renders the ledger and removes it. Called last, after every nested script has had its say.
 function Show-CsaTodoList {
     if (-not $env:CSA_TODO_FILE) { return }
-    if (-not (Test-Path $env:CSA_TODO_FILE)) { return }
+    if (-not (Test-Path -LiteralPath $env:CSA_TODO_FILE)) { return }
 
     $records = @()
-    foreach ($line in (Get-Content $env:CSA_TODO_FILE -ErrorAction SilentlyContinue)) {
+    foreach ($line in (Get-Content -LiteralPath $env:CSA_TODO_FILE -ErrorAction SilentlyContinue)) {
         if (-not $line.Trim()) { continue }
         $f = $line -split "`t"
         if ($f.Count -lt 4) { continue }
@@ -2630,7 +2626,7 @@ function Show-CsaTodoList {
         $seen[$_.Raw] = $true
         return $true
     } | Sort-Object -Property Order, Seq)
-    Remove-Item $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
 
     if ($records.Count -eq 0) {
         Write-Host ""
@@ -2750,19 +2746,25 @@ function Show-Summary {
     # somebody else) come first: those are what a person installed this for.
     if (Has-Command gh) {
         if ((Invoke-NativeQuiet { gh auth status }) -ne 0) {
-            $null = Add-CsaTodo 40 'Sign in to GitHub' '-' 'gh auth login'
+            if (-not (Add-CsaTodo 40 'Sign in to GitHub' '-' 'gh auth login')) {
+                Write-Warn 'Sign in to GitHub: gh auth login'
+            }
         }
     }
     $summaryGitName  = Invoke-NativeOutput { git config --global user.name }
     $summaryGitEmail = Invoke-NativeOutput { git config --global user.email }
     if (-not $summaryGitName -or -not $summaryGitEmail) {
-        $null = Add-CsaTodo 41 'Tell Git who you are' '-' `
-            'git config --global user.name "Your Name"   (then user.email)'
+        $gitCommand = 'git config --global user.name "Your Name"   (then user.email)'
+        if (-not (Add-CsaTodo 41 'Tell Git who you are' '-' $gitCommand)) {
+            Write-Warn "Tell Git who you are: $gitCommand"
+        }
     }
     # Not conditional, because nothing here can detect it: the toggle lives in the 1Password
     # app's own settings and there is no CLI that reports its state before `op` works.
-    $null = Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' `
-        '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
+    $opSteps = '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
+    if (-not (Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' $opSteps)) {
+        Write-Warn "Turn on the 1Password CLI integration: $opSteps"
+    }
 
     # Reference, not steps. macOS removed the equivalents and recorded why: three lines telling
     # people to run a command named after the tool are not next steps, and the npm-update
@@ -2838,6 +2840,7 @@ function Main {
 }
 
 try {
+    Open-CsaTodoLedger
     Main
     $script:CsaCompleted = $true
 } finally {
