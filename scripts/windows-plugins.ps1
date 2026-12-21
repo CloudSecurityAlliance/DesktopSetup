@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:38Z"
+$ScriptVersion = "2026-12-21T20:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -197,6 +197,7 @@ $CsaSecretPatterns = @(
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
     '(?<keep>"?temp_clone_token"?\s*[:=]\s*"?)[A-Za-z0-9]{16,}',
     '(?<keep>Bearer\s+)\S{16,}',
+    '(?<keep>://[^/:@\s]*:)[^/@\s]+(?=@)',
     '(?<keep>)ya29\.[A-Za-z0-9._-]{20,}'
 )
 
@@ -998,8 +999,8 @@ function Invoke-CSAInternalSetup {
 # (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
 # "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
 # the longest matching rule, so this address mapped to itself wins, for the one command. Only after
-# the plain way failed, and only when git really sends the address over SSH: a rule for a mirror is
-# left to work. The person's git config is never changed.
+# the plain way failed, and only when git really sends the address to GitHub over SSH: a rule for a
+# mirror, or an ssh host alias that might be one, is respected. The person's git config is never changed.
 function Add-CsaMarketplace {
     param([string]$Repo)
     $result = Invoke-NativeCapture { claude plugin marketplace add $Repo }
@@ -1007,8 +1008,8 @@ function Add-CsaMarketplace {
 
     $url = "https://github.com/$Repo.git"
     # Only True or False leaves the block: the debug log records what does, and a git address can
-    # hold a password. SSH is ssh://, git@github.com:ORG/REPO or an ssh host alias; not C:/mirror.
-    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^((git\+)?ssh(\+git)?://|[^/:]{2,}:(?!//))' }
+    # hold a password.
+    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^(git@github\.com:|ssh://git@(ssh\.)?github\.com[:/])' }
     if ("$overSsh" -ne 'True') { return $result }
 
     $n = 0
@@ -1024,13 +1025,13 @@ function Add-CsaMarketplace {
     } finally {
         # Put back, because `irm ... | iex` runs this in the person's own window.
         foreach ($name in $names) {
-            if ($saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+            if ($null -ne $saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
         }
     }
-    # It worked, so the rule was the cause and SSH is not working: updates outside this script will fail.
+    # Updates outside this script get no second try, so say why they may fail.
     if ($result.ExitCode -eq 0 -and -not $script:CsaSshRuleSaid) {
         $script:CsaSshRuleSaid = $true
-        Add-CsaInternalTodo 43 "git is set to use SSH for GitHub's HTTPS addresses, and SSH isn't working here, so plugin updates will fail. This shows the setting and the file it is in; remove the github.com one" 'git config --show-origin --get-regexp insteadof'
+        Add-CsaInternalTodo 43 "git is set to use SSH for GitHub's HTTPS addresses. That failed here and HTTPS worked, so plugin updates may fail too. If you no longer use SSH for GitHub, remove that setting; this shows it and the file it is in" 'git config --show-origin --get-regexp insteadof'
     }
     return $result
 }

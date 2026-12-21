@@ -66,14 +66,15 @@ ORG = "https://github.com/CloudSecurityAlliance-Internal/"
 SSH_RULES = {
     "git@": rule("git@github.com:", "https://github.com/"),
     "ssh://": rule("ssh://git@github.com/", "https://github.com/"),
-    "a host alias": rule("work-github:", "https://github.com/"),
+    "port 443": rule("ssh://git@ssh.github.com:443/", "https://github.com/"),
     "one organisation": rule("git@github.com:CloudSecurityAlliance-Internal/", ORG),
     "a mirror, but SSH for one organisation":
         rule("https://mirror.example/", "https://github.com/")
         + rule("git@github.com:CloudSecurityAlliance-Internal/", ORG),
 }
 MIRROR = rule("https://mirror.example/", "https://github.com/")
-LOCAL = rule("/srv/mirror/", "https://github.com/")
+OTHERS = [MIRROR] + [rule(to, "https://github.com/") for to in (
+    "/srv/mirror/", "ssh://git@mirror.example/", "git@mirror.example:", "work-github:", "ssh://git@github.com.example/")]
 
 
 class Failed(Exception):
@@ -143,7 +144,7 @@ def what_works_is_left_alone(texts: dict) -> None:
 
 def a_broken_mirror_is_not_bypassed(texts: dict) -> None:
     for name, text in texts.items():
-        for config in (MIRROR, LOCAL):
+        for config in OTHERS:
             rc, out, calls = run(text, config)
             expect(rc == 0 and "GAVE UP: " in out and "could not be cloned" in out and len(calls) == 1
                    and "WARN" not in out, f"{name}: {rc} {out} {calls}")
@@ -161,6 +162,15 @@ def settings_already_in_the_environment_are_kept(texts: dict) -> None:
                    f"{name}: count {count}: {rc} {out} {calls}")
 
 
+def a_password_in_an_address_is_not_logged(texts: dict) -> None:
+    line = "fatal: unable to access 'https://user:hunter2@mirror.example/a/b.git/': ssh://git@github.com:22/a at 10:30"
+    for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "scripts").glob("*.sh")):
+        text = texts.get(path.name) or path.read_text(encoding="utf-8")
+        script = "CSA_SED_UNBUF=\n" + function(text, "csa_redact") + "csa_redact"
+        out = subprocess.run([BASH, "-c", script], input=line, capture_output=True, text=True, timeout=30).stdout
+        expect(out.strip() == line.replace("hunter2", "<redacted>"), f"{path.name}: {out!r}")
+
+
 def the_installers_use_it(texts: dict) -> None:
     for name, text in texts.items():
         code = "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith("#"))
@@ -171,18 +181,20 @@ def the_installers_use_it(texts: dict) -> None:
 
 CASES = (an_ssh_rule_does_not_stop_the_marketplace, it_is_said_once_a_run, what_works_is_left_alone,
          a_broken_mirror_is_not_bypassed, settings_already_in_the_environment_are_kept,
-         the_installers_use_it)
+         a_password_in_an_address_is_not_logged, the_installers_use_it)
 MUTATIONS = (
     (an_ssh_rule_does_not_stop_the_marketplace, "the plain add of 710fcf9",
      re.compile(r'\$\(env "GIT_CONFIG_COUNT.*?\\\n    claude'), "$(claude"),
-    (an_ssh_rule_does_not_stop_the_marketplace, "do not know an ssh host alias", "    *:*) ;;", "    git@*) ;;"),
+    (an_ssh_rule_does_not_stop_the_marketplace, "do not know ssh:// addresses", "|ssh://git@github.com[:/]*", ""),
     (it_is_said_once_a_run, "say it for every marketplace", "    CSA_SSH_RULE_SAID=1\n", ""),
     (what_works_is_left_alone, "do not try the plain way first",
      re.compile(r'  if CSA_ADD_ERR="\$\(claude.*?\n  fi\n', re.S), ""),
-    (a_broken_mirror_is_not_bypassed, "go around a mirror", "    *://*|/*|.*) return 1 ;;\n", ""),
+    (a_broken_mirror_is_not_bypassed, "go around an SSH mirror", "    git@github.com:*|", "    git@*|ssh://*|"),
     (settings_already_in_the_environment_are_kept, "forget settings already in the environment",
      'n="${GIT_CONFIG_COUNT:-0}"', "n=0"),
     (settings_already_in_the_environment_are_kept, "read 08 as octal", "n=$((10#$n))", "n=$((n))"),
+    (a_password_in_an_address_is_not_logged, "the redactor of 710fcf9",
+     re.compile(r"    -e 's#\(://.*\n"), ""),
     (the_installers_use_it, "add one the plain way",
      'csa_marketplace_add "$repo"', 'claude plugin marketplace add "$repo"'),
 )

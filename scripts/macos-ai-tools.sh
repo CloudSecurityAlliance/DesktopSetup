@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:38Z"
+SCRIPT_VERSION="2026-12-21T20:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -199,6 +199,7 @@ csa_redact() {
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
     -e 's/(Bearer[[:space:]]+)[^[:space:]]{16,}/\1<redacted>/g' \
+    -e 's#(://[^/:@[:space:]]*:)[^/@[:space:]]+@#\1<redacted>@#g' \
     -e 's/ya29\.[A-Za-z0-9._-]{20,}/<redacted>/g'
 }
 
@@ -3053,8 +3054,8 @@ setup_csa_internal_tools() {
 # (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
 # "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
 # the longest matching rule, so this address mapped to itself wins, for the one command. Only after
-# the plain way failed, and only when git really sends the address over SSH: a rule for a mirror is
-# left to work. The person's git config is never changed.
+# the plain way failed, and only when git really sends the address to GitHub over SSH: a rule for a
+# mirror, or an ssh host alias that might be one, is respected. The person's git config is never changed.
 # Leaves the reason for a failure in CSA_ADD_ERR, so call it directly, not inside $(...).
 csa_marketplace_add() {
   local url="https://github.com/$1.git" to n="${GIT_CONFIG_COUNT:-0}"
@@ -3064,9 +3065,7 @@ csa_marketplace_add() {
   fi
   to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
   case "$to" in
-    ssh://*|git+ssh://*|ssh+git://*) ;;
-    *://*|/*|.*) return 1 ;;
-    *:*) ;;                          # git@github.com:ORG/REPO, or an ssh host alias
+    git@github.com:*|ssh://git@github.com[:/]*|ssh://git@ssh.github.com[:/]*) ;;
     *) return 1 ;;
   esac
   case "$n" in
@@ -3075,10 +3074,10 @@ csa_marketplace_add() {
   n=$((10#$n))
   CSA_ADD_ERR="$(env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
     claude plugin marketplace add "$1" 2>&1 >/dev/null)" || return 1
-  # It worked, so the rule was the cause and SSH is not working: updates outside this script will fail.
+  # Updates outside this script get no second try, so say why they may fail.
   if [[ -z "${CSA_SSH_RULE_SAID:-}" ]]; then
     CSA_SSH_RULE_SAID=1
-    csa_internal_todo 43 "git is set to use SSH for GitHub's HTTPS addresses, and SSH isn't working here, so plugin updates will fail. This shows the setting and the file it is in; remove the github.com one" "git config --show-origin --get-regexp insteadof"
+    csa_internal_todo 43 "git is set to use SSH for GitHub's HTTPS addresses. That failed here and HTTPS worked, so plugin updates may fail too. If you no longer use SSH for GitHub, remove that setting; this shows it and the file it is in" "git config --show-origin --get-regexp insteadof"
   fi
   return 0
 }

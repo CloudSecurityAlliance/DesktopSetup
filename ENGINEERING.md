@@ -795,10 +795,10 @@ Claude Code adds a marketplace over SSH, then falls back to HTTPS by itself. A m
 SSH may still have the git rule `url."git@github.com:".insteadOf "https://github.com/"`, which turns the
 fallback back into SSH, so with no SSH key every marketplace fails
 ([#152](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/152)). `csa_marketplace_add` /
-`Add-CsaMarketplace` try the plain way, and only if that fails *and* git sends the address over SSH, try
+`Add-CsaMarketplace` try the plain way, and only if that fails *and* git sends the address to GitHub over SSH, try
 again with a longer rule that out-ranks it, passed in the environment of that one command. A retry that
-works proves the cause, so the person is told once where the setting is. **Keep it that way:** probing
-SSH instead can hang or prompt, a mirror's rule must not be bypassed, and the person's git config is
+works is reported once, with where the setting is. **Keep it that way:** probing
+SSH instead can hang or prompt, another host's rule must not be bypassed, and the person's git config is
 theirs to change.
 Tests: `tests/test_marketplace_https.py` and `tests/MarketplaceHttps.Tests.ps1`.
 

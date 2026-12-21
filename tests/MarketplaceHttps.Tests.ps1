@@ -36,7 +36,7 @@ BeforeAll {
         $to = "$(git ls-remote --get-url "https://github.com/$($args[3]).git")"
         $global:CsaTestCalls += "$args -> $to as $(git config user.name)"
         $works = ($to -like 'https://github.com/*') -or ($global:CsaTestWorks -and $to -like $global:CsaTestWorks)
-        if (-not $works) { "could not be cloned" }
+        if (-not $works) { "fatal: '$to' could not be cloned" }
         $global:LASTEXITCODE = if ($works) { 0 } else { 1 }
     }
     $script:Names = 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'
@@ -65,6 +65,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
             . ([scriptblock]::Create($text))
         }
         $CsaLog = $null
+        . ([scriptblock]::Create([regex]::Match((Get-Content -Raw $script:Path), '(?ms)^\$CsaSecretPatterns = @\(.*?^\)').Value))
     }
 
     BeforeEach {
@@ -81,7 +82,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
     It 'does not stop the marketplace: <What>' -ForEach @(
         @{ What = 'git@';         Base = 'git@github.com:';       Of = 'https://github.com/' }
         @{ What = 'ssh://';       Base = 'ssh://git@github.com/'; Of = 'https://github.com/' }
-        @{ What = 'a host alias'; Base = 'work-github:';          Of = 'https://github.com/' }
+        @{ What = 'port 443';     Base = 'ssh://git@ssh.github.com:443/'; Of = 'https://github.com/' }
         @{ What = 'one organisation'; Base = 'git@github.com:CloudSecurityAlliance-Internal/'; Of = 'https://github.com/CloudSecurityAlliance-Internal/' }
     ) {
         $config = New-Rule $Base $Of
@@ -114,7 +115,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
     }
 
     It 'does not go around a mirror that is broken' {
-        foreach ($base in 'https://mirror.example/', '/srv/mirror/', 'C:/mirror/') {
+        foreach ($base in 'https://mirror.example/', '/srv/mirror/', 'C:/mirror/', 'ssh://git@mirror.example/', 'git@mirror.example:', 'work-github:', 'ssh://git@github.com.example/') {
             Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value (New-Rule $base 'https://github.com/') -NoNewline
             $global:CsaTestCalls = @()
             $result = Add-CsaMarketplace $script:Repo
@@ -134,19 +135,32 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
         "$env:GIT_CONFIG_KEY_1 $env:GIT_CONFIG_VALUE_1" | Should -Be 'not.counted but theirs'
     }
 
-    It 'never puts a git address in the debug log, since one can hold a password' {
+    It 'does not put a password from a git address in the debug log' {
         Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value (New-Rule 'https://u:hunter2@mirror.example/' 'https://github.com/') -NoNewline
         $CsaLog = Join-Path $TestDrive 'debug.log'
-        $script:Logged = @()
-        Mock Write-CsaNativeLog { $script:Logged += ($PesterBoundParameters.Values | Out-String) }
+        Set-Content -LiteralPath $CsaLog -Value ''   # so that the header, which needs icacls, is not written
         $null = Add-CsaMarketplace $script:Repo
-        $script:Logged.Count | Should -BeGreaterThan 0
-        "$($script:Logged)" | Should -Not -Match 'hunter2|mirror\.example'
+        $log = Get-Content -Raw $CsaLog
+        $log | Should -Match 'u:<redacted>@mirror\.example.* could not be cloned'
+        $log | Should -Not -Match 'hunter2'
+        # The address git resolved is not there at all: only the failed add named it.
+        @([regex]::Matches($log, 'mirror\.example')).Count | Should -Be 1
     }
 
     It 'is handled at every place that adds a marketplace' {
         $code = @(Get-Content $script:Path | Where-Object { $_ -notmatch '^\s*#' })
         @($code -match 'claude plugin marketplace add').Count | Should -Be 2
         @($code -match '= Add-CsaMarketplace \$repo$').Count | Should -Be 2
+    }
+}
+
+Describe '<_>: a password in an address' -ForEach @('windows-ai-tools.ps1', 'windows-plugins.ps1', 'windows-update.ps1', 'windows-work-tools.ps1', 'clone-and-claude.ps1') {
+    It 'is redacted, and nothing else in the line is' {
+        $text = Get-Content -Raw (Resolve-Path "$PSScriptRoot/../scripts/$_").Path
+        . ([scriptblock]::Create([regex]::Match($text, '(?ms)^\$CsaSecretPatterns = @\(.*?^\)').Value))
+        $line = "fatal: unable to access 'https://user:hunter2@mirror.example/a/b.git/': ssh://git@github.com:22/a at 10:30"
+        $out = $line
+        foreach ($pattern in $CsaSecretPatterns) { $out = [regex]::Replace($out, $pattern, '${keep}<redacted>', 'IgnoreCase') }
+        $out | Should -Be $line.Replace('hunter2', '<redacted>')
     }
 }

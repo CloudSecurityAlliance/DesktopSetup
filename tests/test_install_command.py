@@ -55,8 +55,9 @@ esac
 """
 
 
-# After the command: its exit status is kept, and nothing of it may be left in the person's shell.
-SPILT = '\nrc=$?; [ -z "${s:-}" ] || echo "LEFT s BEHIND"; exit $rc'
+# Around the command: its exit status is kept, and the person's own `s` must come through it.
+BEFORE = "s=THEIRS\n"
+AFTER = '\nrc=$?; [ "$s" = THEIRS ] || echo "CHANGED s"; exit $rc'
 
 
 def commands() -> list[tuple[str, str, str, str]]:
@@ -107,7 +108,7 @@ def problems(command: str, args: str, debug: str, shell: str = BASH) -> list[str
         def go(mode: str) -> tuple[int, str]:
             env = {**os.environ, "CURL_MODE": mode, "PATH": f"{t}{os.pathsep}{os.environ['PATH']}"}
             env.pop("CSA_DEBUG", None)
-            r = subprocess.run([shell, "-c", command + SPILT], input="yes\n", capture_output=True, text=True,
+            r = subprocess.run([shell, "-c", BEFORE + command + AFTER], input="yes\n", capture_output=True, text=True,
                                env=env, timeout=30)
             return r.returncode, r.stdout + r.stderr
 
@@ -115,6 +116,8 @@ def problems(command: str, args: str, debug: str, shell: str = BASH) -> list[str
             rc, out = go(mode)
             if rc == 0:
                 bad.append(f"exits 0 when the download {mode}")
+            if "CHANGED s" in out:
+                bad.append(f"changes the person's s when the download {mode}")
             if "RAN" in out:
                 bad.append(f"runs something when the download {mode}")
         rc, out = go("ok")

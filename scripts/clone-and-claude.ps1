@@ -16,7 +16,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:38Z"
+$ScriptVersion = "2026-12-21T20:47Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -121,6 +121,7 @@ $CsaSecretPatterns = @(
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
     '(?<keep>"?temp_clone_token"?\s*[:=]\s*"?)[A-Za-z0-9]{16,}',
     '(?<keep>Bearer\s+)\S{16,}',
+    '(?<keep>://[^/:@\s]*:)[^/@\s]+(?=@)',
     '(?<keep>)ya29\.[A-Za-z0-9._-]{20,}'
 )
 

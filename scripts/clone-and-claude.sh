@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:38Z"
+SCRIPT_VERSION="2026-12-21T20:47Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -90,6 +90,7 @@ csa_redact() {
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
     -e 's/(Bearer[[:space:]]+)[^[:space:]]{16,}/\1<redacted>/g' \
+    -e 's#(://[^/:@[:space:]]*:)[^/@[:space:]]+@#\1<redacted>@#g' \
     -e 's/ya29\.[A-Za-z0-9._-]{20,}/<redacted>/g'
 }
 
