@@ -814,6 +814,9 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   doesn't. A period JavaScript reads as false (`0`, `""`) with a count deletes by count only, and
   adding a period would add a second way to delete, so that is left alone too, as is a value of a type
   Gemini CLI reads its own way (`"false"`, `"9"`).
+- **Only Gemini CLI 0.68.0 or later is changed.** Its version comes from its own `package.json`. Older
+  versions had other defaults (deletion off, or no period at all), where writing a period turns
+  deletion on, so they, and a version that can't be found, are left alone with a note.
 - **Only `maxAge` is written, never `enabled`.** Gemini CLI merges the user's group with its own
   defaults, so `maxAge` alone is enough. Older versions had deletion off by default, and writing
   `enabled: true` would turn it on there.
@@ -831,7 +834,7 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   which never replaces one that appeared meanwhile.
 - **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
   Claude Code's managed settings, and either client's project settings, can still override it, and the
-  step doesn't look. A Gemini CLI project whose `minRetention` is longer than 30 days has deletion off
+  step doesn't look. A Gemini CLI project whose `minRetention` is longer than 30 days and up to 90 has deletion off
   until the user's 90 days turn it on there; the README says so.
 - **Accepted:** an edit by another program in the instant between the last look at the file and the
   write is lost, and a power cut in that instant can leave the file damaged. On macOS and Linux a write

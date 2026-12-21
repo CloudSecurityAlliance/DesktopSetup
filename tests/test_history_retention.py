@@ -46,7 +46,18 @@ class Home:
         for name in commands:
             (self.bin / name).write_text("#!/bin/sh\n")
             (self.bin / name).chmod(0o755)
+        if "gemini" in commands:
+            self.gemini_version("0.68.0")
         (self.root / TOOL).write_text(tools[TOOL], encoding="utf-8")
+
+    def gemini_version(self, version: str | None) -> None:
+        """Gemini CLI's package.json where npm puts it beside the command, or none at all."""
+        package = self.bin / "node_modules" / "@google" / "gemini-cli" / "package.json"
+        if version is None:
+            package.unlink(missing_ok=True)
+            return
+        package.parent.mkdir(parents=True, exist_ok=True)
+        package.write_text(json.dumps({"name": "@google/gemini-cli", "version": version}))
 
     def __enter__(self):
         return self
@@ -192,6 +203,21 @@ def what_it_cannot_read_it_leaves(tools):
             h.tool("apply", "--raise", "gemini")
             expect(out["Gemini CLI"][0] == kind and code == (kind == "problem") and path.read_bytes() == before,
                    f"{rule}: {out}")
+
+
+def an_older_or_unknown_gemini_is_left(tools):
+    """Older Gemini CLIs had other defaults, where a period turns deletion on, so they are left alone."""
+    for version, says in (("0.30.0", "older than 0.68.0"), (None, "can't be found"), ("0.68.0", None)):
+        with Home(tools, ("gemini",)) as h:
+            h.gemini_version(version)
+            path = h.write(GEMINI, {"general": {"sessionRetention": {"enabled": True}}})
+            before = path.read_bytes()
+            _, out = h.tool("apply")
+            if says:
+                expect(out["Gemini CLI"][0] == "note" and says in out["Gemini CLI"][1] and path.read_bytes() == before,
+                       f"Gemini CLI {version}: {out}")
+            else:
+                expect(out["Gemini CLI"][0] == "done", f"Gemini CLI {version}: {out}")
 
 
 def one_bad_file_does_not_stop_the_other(tools):
@@ -437,7 +463,7 @@ def the_step_never_ends_the_run(tools):
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
-         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, what_an_organization_set_is_left,
+         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, an_older_or_unknown_gemini_is_left, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -483,6 +509,10 @@ BREAKS = [
     (TOOL, 'os.link(temp, self.path)', 'os.replace(temp, self.path)'),
     (TOOL, '            if temp:\n                gone(temp)', '            if False:\n                gone(temp)'),
     (TOOL, '        if count is MISSING:\n', '        if True:\n'),
+    (TOOL, 'GEMINI_RULES = (0, 68, 0)', 'GEMINI_RULES = (0, 0, 0)'),
+    (TOOL, '    if version is None:\n', '    if False:\n'),
+    (TOOL, 'os.path.join(near, package), ', ''),
+    (TOOL, 'm = re.match(r"([0-9]+)\\.([0-9]+)\\.([0-9]+)"', 'm = re.match(r"([0-9]+)\\.([0-9]+)\\.([0-9]+)" if False else None and 0'),
 ]
 
 
