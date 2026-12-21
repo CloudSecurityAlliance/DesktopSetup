@@ -806,16 +806,27 @@ with someone's settings: it cuts nesting off at two levels by default and reform
 - **What Gemini CLI's system files say is left alone.** The user's own file outranks
   `system-defaults.json`, so writing 90 days there would shorten an organization's longer period, or
   turn deletion back on.
+- **Gemini CLI's rules are read as its own code reads them** (`validateRetentionConfig` in 0.68.0).
+  It deletes nothing when deletion is off, the count is below 1, it can't read the period (`0d` and
+  `90 days` included), or the period is shorter than `minRetention`, which is a day when missing or
+  unreadable. Periods take any number of digits, so `0000000060d` is 60 days. In each of these, writing
+  90 days would turn deletion on, so the step doesn't. A value of a type Gemini CLI reads its own way
+  (`"false"`, `"9"`) is left alone with a note.
 - **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
   them), a number a float can't hold, a byte-order mark.
 - **The file is written in place, not swapped for a new one.** A new file loses the old one's access
-  list and links on both platforms, and a failed swap on Windows can lose the file itself. If a write
-  fails partway, what the file held is put back.
+  list and links on both platforms, and a failed swap on Windows can lose the file itself. A copy of
+  what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
+  is put back and the copy removed; if putting it back fails too, the run says the file may be damaged
+  and names the copy. It is opened without waiting, and refused unless it is an ordinary file, so a
+  FIFO can't hold the run.
 - **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
   Claude Code's managed settings, and either client's project settings, can still override it, and the
-  step doesn't look.
+  step doesn't look. A Gemini CLI project whose `minRetention` is longer than 30 days has deletion off
+  until the user's 90 days turn it on there; the README says so.
 - **Accepted:** an edit by another program in the instant between the last look at the file and the
-  write is lost, and a power cut in that instant can leave the file damaged.
+  write is lost, and a power cut in that instant can leave the file damaged. On macOS and Linux a write
+  by its owner clears a set-user-ID bit on the file, which a settings file has no reason to carry.
 
 Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 

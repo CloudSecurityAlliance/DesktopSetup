@@ -10,9 +10,11 @@ with a stand-in for curl that hands it the same file. Nothing is downloaded and 
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import stat
 import subprocess
 import sys
@@ -180,14 +182,16 @@ def what_it_cannot_read_it_leaves(tools):
             expect(code == 1 and out["Claude Code"][0] == "problem" and "couldn't be checked" not in out["Claude Code"][1],
                    f"{raw!r}: {out}")
             expect(path.read_bytes() == raw, f"{raw!r} was changed")
-    for value in ({"general": 1}, {"general": {"sessionRetention": []}}, {"general": {"sessionRetention": {"maxAge": "0d"}}},
-                  {"general": {"sessionRetention": {"maxAge": 90}}}, {"general": {"sessionRetention": {"maxAge": "9" * 5000 + "d"}}},
-                  {"general": {"sessionRetention": {"enabled": "no"}}}, {"general": {"sessionRetention": {"maxCount": "9"}}}, {"general": {"sessionRetention": {"maxAge": "90 days"}}}):
+    # Not a group of settings: a problem. A value of a kind Gemini CLI reads its own way: left alone.
+    for rule, kind in ((1, "problem"), ([], "problem"), ({"enabled": "no"}, "note"), ({"maxCount": "9"}, "note"),
+                       ({"maxAge": ""}, "note")):
         with Home(tools, ("gemini",)) as h:
-            path = h.write(GEMINI, value)
+            path = h.write(GEMINI, {"general": {"sessionRetention": rule} if rule != 1 else 1})
             before = path.read_bytes()
             code, out = h.tool("apply")
-            expect(code == 1 and out["Gemini CLI"][0] == "problem" and path.read_bytes() == before, f"{value}: {out}")
+            h.tool("apply", "--raise", "gemini")
+            expect(out["Gemini CLI"][0] == kind and code == (kind == "problem") and path.read_bytes() == before,
+                   f"{rule}: {out}")
 
 
 def one_bad_file_does_not_stop_the_other(tools):
@@ -195,6 +199,19 @@ def one_bad_file_does_not_stop_the_other(tools):
         h.write(CLAUDE, b'{"x": "\\ud800"}')
         _, out = h.tool("apply")
         expect(out["Claude Code"][0] == "problem" and out["Gemini CLI"][0] == "done", f"{out}")
+    surprise = """
+import runpy, sys
+tool = runpy.run_path(sys.argv[1])
+def boom():
+    raise RuntimeError("a surprise")
+tool["main"].__globals__["CLIENTS"] = (("claude", "Claude Code", boom),) + tool["CLIENTS"][1:]
+sys.exit(tool["main"](["apply"]))
+"""
+    with Home(tools) as h:
+        done = subprocess.run([sys.executable, "-I", "-c", surprise, str(h.root / TOOL)], env=h.env(), capture_output=True,
+                              text=True, timeout=60)
+        expect("problem\tClaude Code\tcouldn't be checked (RuntimeError)" in done.stdout
+               and "done\tGemini CLI" in done.stdout, f"a surprise stopped the run: {done.stdout}{done.stderr[-300:]}")
 
 
 def the_file_stays_the_same_file(tools):
@@ -233,8 +250,48 @@ sys.exit(tool["main"](["apply"]))
         path = h.write(CLAUDE, b'{"theme":   "dark"}')
         done = subprocess.run([sys.executable, "-I", "-c", fails, str(h.root / TOOL)], env=h.env(), capture_output=True,
                               text=True, timeout=60)
-        expect("No space left" in done.stdout and done.returncode == 1, f"{done.stdout}{done.stderr[-300:]}")
+        expect("No space left" in done.stdout and "Nothing was changed" in done.stdout and done.returncode == 1,
+               f"{done.stdout}{done.stderr[-300:]}")
         expect(path.read_bytes() == b'{"theme":   "dark"}', f"the settings were damaged: {path.read_bytes()}")
+    # Now putting it back fails too: the file is damaged, and the run says so and where the copy is.
+    with Home(tools, ("claude",)) as h:
+        path = h.write(CLAUDE, b'{"theme":   "dark"}')
+        (h.root / "tmp").mkdir()
+        done = subprocess.run([sys.executable, "-I", "-c", fails.replace("len(calls) == 2", "len(calls) >= 2"),
+                               str(h.root / TOOL)], env=h.env(TMPDIR=str(h.root / "tmp")), capture_output=True, text=True,
+                              timeout=60)
+        copy = re.search(r"What it held is in (\S+):", done.stdout)
+        expect(copy and "Nothing was changed" not in done.stdout and done.returncode == 1, f"{done.stdout}{done.stderr[-300:]}")
+        expect(copy and pathlib.Path(copy[1]).parent == h.root / "tmp", f"the copy is not in the private folder: {done.stdout}")
+        expect(copy and pathlib.Path(copy[1]).read_bytes() == b'{"theme":   "dark"}' and pathlib.Path(copy[1]).stat().st_mode & 0o077 == 0,
+               "the copy of what it held is wrong, or others can read it")
+    with Home(tools, ("claude",)) as h:
+        h.write(CLAUDE, {"a": 1})
+        (h.root / "tmp").mkdir()
+        h.tool("apply", TMPDIR=str(h.root / "tmp"))
+        expect(not list((h.root / "tmp").iterdir()), "the copy was left behind after a good write")
+
+
+def a_failed_new_file_removes_only_itself(tools):
+    """Making the file fails partway, and meanwhile a client saves its own under that name: that stays."""
+    taken = """
+import os, runpy, sys
+tool = runpy.run_path(sys.argv[1])
+def fill(f, content):
+    path = os.path.join(os.environ["HOME"], ".claude", "settings.json")
+    with open(path + ".client", "w") as other:
+        other.write("the client's own")
+    os.replace(path + ".client", path)
+    raise OSError(5, "Input/output error")
+tool["main"].__globals__["fill"] = fill
+sys.exit(tool["main"](["apply"]))
+"""
+    with Home(tools, ("claude",)) as h:
+        (h.root / ".claude").mkdir()
+        done = subprocess.run([sys.executable, "-I", "-c", taken, str(h.root / TOOL)], env=h.env(), capture_output=True,
+                              text=True, timeout=60)
+        expect("can't be made" in done.stdout and (h.root / CLAUDE).read_text() == "the client's own",
+               f"the client's file was removed: {done.stdout}{done.stderr[-300:]}")
 
 
 def what_is_not_a_file_or_not_writable_is_left(tools):
@@ -275,13 +332,29 @@ def what_an_organization_set_is_left(tools):
 
 
 def a_minimum_that_turns_deletion_off_is_left(tools):
-    for rule in ({"minRetention": "180d"}, {"minRetention": "8w", "maxAge": "2w"}, {"maxAge": "12h"}, {"maxCount": 0}):
+    # Each turns deletion off in Gemini CLI, so 90 days would turn it on: a period it can't read, 0, one
+    # shorter than the minimum (a padded one too, and a day when that is missing or unreadable).
+    for rule in ({"minRetention": "180d"}, {"minRetention": "8w", "maxAge": "2w"}, {"maxAge": "12h"}, {"maxCount": 0},
+                 {"minRetention": "0000000060d"}, {"maxAge": "0d"}, {"maxAge": 90}, {"maxAge": "90 days"},
+                 {"maxAge": "12h", "minRetention": "soon"}):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule}})
             before = path.read_bytes()
             _, out = h.tool("apply")
+            h.tool("apply", "--raise", "gemini")
             expect(out["Gemini CLI"][0] == "ok" and "every" in out["Gemini CLI"][1], f"{rule}: {out}")
             expect(path.read_bytes() == before, f"{rule} was changed")
+    with Home(tools, ("gemini",)) as h:
+        # The defaults' minimum counts as well: with it, the person's 7 days turn deletion off.
+        h.write("system/system-defaults.json", {"general": {"sessionRetention": {"minRetention": "60d"}}})
+        path = h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "7d"}}})
+        before = path.read_bytes()
+        _, out = h.tool("apply", "--raise", "gemini")
+        expect(out["Gemini CLI"][0] == "ok" and path.read_bytes() == before, f"the defaults' minimum: {out}")
+        h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "9" * 5000 + "d"}}})
+        _, out = h.tool("plan")
+        expect(out["Gemini CLI"][0] == "ok" and "keeps conversations for 999" in out["Gemini CLI"][1],
+               f"a very long period: {out}")
     with Home(tools, ("gemini",)) as h:
         path = h.write(GEMINI, {"general": {"sessionRetention": {"minRetention": "$KEEP"}}})
         before = path.read_bytes()
@@ -361,7 +434,7 @@ def the_step_never_ends_the_run(tools):
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
-         what_is_not_a_file_or_not_writable_is_left, what_an_organization_set_is_left,
+         what_is_not_a_file_or_not_writable_is_left, a_failed_new_file_removes_only_itself, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -377,10 +450,21 @@ BREAKS = [
     (TOOL, 'if company is system or (company and "maxAge" not in rule):', 'if company and "maxAge" not in rule:'),
     (TOOL, 'isinstance(v, str) and "$" in v', "False"),
     (TOOL, "or (count is not None and count < 1):", "or False:"),
-    (TOOL, "if hours(age) and hours(age) < (hours(least) or 24):", "if False:"),
+    (TOOL, 'if hours(age) < (hours(least) or 24):', 'if False:'),
+    (TOOL, 'if hours(age) < (hours(least) or 24):', 'if hours(age) < (hours(least) or 0):'),
+    (TOOL, 'digits = m[1].lstrip("0") if m else ""', 'digits = m[1] if m and len(m[1]) < 10 else ""'),
+    (TOOL, 'if len(digits) <= 15 else math.inf', 'if len(digits) <= 15 else 0'),
+    (TOOL, 'or age == "":', ':'),
+    (TOOL, 'type(enabled) is not bool or ', ''),
+    (TOOL, '    if not hours(age):\n        return "ok"', '    if False:\n        return "ok"'),
+    (TOOL, '        except Damaged as e:\n            kind, text = "problem", f"{e}"\n', ''),
+    (TOOL, '                    gone(copy)\n                    raise\n                gone(copy)\n', '                    raise\n'),
+    (TOOL, 'if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino):', 'if True:'),
+    (TOOL, 'getattr(os, "O_NONBLOCK", 0)', '0'),
     (TOOL, "                    fill(f, self.raw)\n", ""),
-    (TOOL, "if not stat.S_ISREG(os.stat(self.path).st_mode):", "if False:"),
-    (TOOL, "os.open(path, flags, 0o600)", "os.open(path, flags, 0o644)"),
+    (TOOL, 'if not stat.S_ISREG(os.fstat(fd).st_mode):', 'if False:'),
+    (TOOL, 'os.O_EXCL | BINARY, 0o600)', 'os.O_EXCL | BINARY, 0o644)'),
+    (TOOL, 'mkstemp(prefix="csa-history-before-", suffix=".json")', 'mkstemp(prefix="csa-history-before-", suffix=".json", dir=os.path.dirname(self.path))'),
     (TOOL, "except (ValueError, ArithmeticError, RecursionError):", "except (ValueError, RecursionError):"),
     (TOOL, " + text[text.find(ALSO):] * (ALSO in text)", ""),
     (TOOL, "if Decimal(repr(value)) != Decimal(text):", "if False:"),
@@ -418,14 +502,20 @@ def main() -> int:
             print(f"FAIL {line}")
         print(f"{len(CASES) - len(found)} of {len(CASES)} cases passed")
         return 1 if found else 0
-    missed = 0
-    for name, old, new in BREAKS:
+    def caught(brk) -> str | None:
+        name, old, new = brk
         if tools[name].count(old) != 1:
-            print(f"FAIL {name}: {tools[name].count(old)} places hold {old!r}")
-            missed += 1
-        elif not problems({**tools, name: tools[name].replace(old, new)}):
-            print(f"FAIL {name}: no case notices {old!r} becoming {new!r}")
-            missed += 1
+            return f"FAIL {name}: {tools[name].count(old)} places hold {old!r}"
+        if not problems({**tools, name: tools[name].replace(old, new)}):
+            return f"FAIL {name}: no case notices {old!r} becoming {new!r}"
+        return None
+
+    # Four at a time: each break runs every case in folders of its own.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        misses = [line for line in pool.map(caught, BREAKS) if line]
+    for line in misses:
+        print(line)
+    missed = len(misses)
     print(f"self-test: {len(BREAKS) - missed} of {len(BREAKS)} mistakes caught")
     return 1 if missed else 0
 
