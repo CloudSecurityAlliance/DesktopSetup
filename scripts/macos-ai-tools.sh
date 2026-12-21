@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T21:03Z"
+SCRIPT_VERSION="2026-12-21T21:13Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1001,6 +1001,9 @@ preflight() {
   else
     echo "  CLAUDE_CODE_NO_FLICKER  set (enables flicker-free terminal renderer)"
   fi
+
+  echo "  Conversation history  kept for at least 90 days: set where nothing is set; a shorter period of your own is only raised if you say yes"
+  csa_history_preview
 
   # Plugin marketplaces
   echo "  Plugin marketplaces  probe ${#CSA_MARKETPLACES[@]} CSA repos, add any your GitHub account can access"
@@ -3576,6 +3579,74 @@ summary() {
   fi
 }
 
+# ── Conversation history (#203) ──────────────────────────────────────
+# Claude Code and Gemini CLI delete old conversations after 30 days unless told otherwise.
+# csa-history-retention.py, the same file on macOS and Windows, sets 90 days where nothing is set
+# and reports what every client keeps. Someone's own shorter period is only raised if they say so.
+
+# Runs the tool with the given arguments and prints its lines. Returns 3 when it can't be run.
+csa_history_tool() {
+  local python code
+  python="$(csa_registrations_python)" || python=""
+  if [[ -z "$python" ]] || ! has_command curl; then
+    return 3
+  fi
+  code="$(curl -fsSL --max-time 60 -H 'Cache-Control: no-cache' "$CSA_RAW_BASE/csa-history-retention.py" 2>/dev/null)" || return 3
+  if [[ -z "$code" ]]; then
+    return 3
+  fi
+  "$python" -I -c "$code" "$@" </dev/null
+}
+
+csa_history_preview() {
+  local out="" kind client text
+  out="$(csa_history_tool plan)" || true
+  while IFS=$'\t' read -r kind client text; do
+    if [[ -n "$text" ]]; then
+      echo "                       $client: $text"
+    fi
+  done <<< "$out"
+}
+
+setup_history_retention() {
+  local out="" rc=0 kind client text name short_claude="" short_gemini=""
+  info "Keeping AI conversation history for at least 90 days"
+  out="$(csa_history_tool apply)" || rc=$?
+  if [[ -z "$out" && "$rc" != "0" ]]; then
+    warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub). Nothing was changed."
+    return 0
+  fi
+  while IFS=$'\t' read -r kind client text; do
+    case "$kind" in
+      done)         success "$client $text" ;;
+      problem|note) warn "$client: $text" ;;
+      short)        warn "$client: $text"
+                    if [[ "$client" == "Claude Code" ]]; then short_claude=1; else short_gemini=1; fi ;;
+      ok)           echo "  $client: $text" ;;
+    esac
+  done <<< "$out"
+  for name in claude gemini; do
+    if [[ "$name" == "claude" ]]; then client="Claude Code"; text="$short_claude"; else client="Gemini CLI"; text="$short_gemini"; fi
+    if [[ -z "$text" ]]; then
+      continue
+    fi
+    # confirm() answers yes by itself when nobody is there, and that is not this person's yes.
+    if [[ -n "${NONINTERACTIVE-}" ]]; then
+      echo "  Left as it is. Run this again in a terminal to be asked about raising it."
+    elif confirm "Raise $client to 90 days?"; then
+      out="$(csa_history_tool apply --raise "$name")" || true
+      IFS=$'\t' read -r kind client text <<< "$out" || true
+      if [[ "$kind" == "done" ]]; then
+        success "$client $text"
+      else
+        warn "Not raised${text:+: $text}"
+      fi
+    else
+      echo "  Left as it is."
+    fi
+  done
+}
+
 # ── Main ────────────────────────────────────────────────────────────
 
 main() {
@@ -3610,6 +3681,7 @@ main() {
   install_codex
   install_gemini
   setup_claude_env
+  setup_history_retention
   setup_plugin_marketplaces
   install_plugins
   setup_csa_mcp_server

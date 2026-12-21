@@ -59,6 +59,26 @@ Claude Desktop while it is open; the run says what to do about those. Windows do
 run copies the config to `.bak-<stamp>` beside it, and **those copies hold the config's
 secrets**: the three newest are kept, so delete them once you are happy.
 
+### How long your AI conversations are kept
+
+Claude Code and Gemini CLI delete old conversations after 30 days unless told otherwise. A run sets
+that to **at least 90 days**, so you can go back to earlier work. The plan shows what each client
+does now.
+
+| Client | What a run does |
+|---|---|
+| Claude Code | sets `cleanupPeriodDays` to 90 in `~/.claude/settings.json` (or your `CLAUDE_CONFIG_DIR`) |
+| Gemini CLI | sets `general.sessionRetention.maxAge` to `90d` in `~/.gemini/settings.json` |
+| Codex | nothing: it has no such setting, and isn't known to delete sessions by age |
+| Antigravity CLI | nothing: it has no such setting, and is reported to keep only its 500 newest conversations, so 90 days can't be promised |
+
+A longer period, or automatic deletion turned off, is left alone. If you chose a shorter one, you are
+asked before it is raised.
+
+**The privacy side:** these are full transcripts, stored unencrypted on your computer, and they can hold
+anything you pasted or the AI read. If you work with material that shouldn't stay that long, set a
+shorter period in the same place and answer no when a run asks. Every run will ask again.
+
 ### Sign in to the CSA servers
 
 Setup installs and registers them, but it deliberately does not sign you in. **Until you do, the

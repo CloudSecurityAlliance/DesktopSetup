@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:03Z"
+$ScriptVersion = "2026-12-21T21:13Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1191,6 +1191,9 @@ function Show-Preflight {
     } else {
         Write-Host "  CLAUDE_CODE_NO_FLICKER  set (enables flicker-free terminal renderer)"
     }
+
+    Write-Host "  Conversation history  kept for at least 90 days: set where nothing is set; a shorter period of your own is only raised if you say yes"
+    Show-CsaHistoryPreview
 
     # Plugin marketplaces
     Write-Host "  Plugin marketplaces  probe $($CSA_MARKETPLACES.Count) CSA repos, add any your GitHub account can access"
@@ -2869,6 +2872,74 @@ function Show-Summary {
 
 # ── Main ────────────────────────────────────────────────────────────
 
+# -- Conversation history (#203) --------------------------------------
+# Claude Code and Gemini CLI delete old conversations after 30 days unless told otherwise.
+# csa-history-retention.py, the same file on macOS and Windows, sets 90 days where nothing is set
+# and reports what every client keeps. Someone's own shorter period is only raised if they say so.
+
+# Runs the tool and returns one object per line it printed, or $null when it can't be run.
+function Invoke-CsaHistoryTool {
+    param([string[]]$ToolArgs)
+    if (-not (Has-Command uv)) { return $null }
+    $found = Invoke-NativeCapture { uv python find ">=3.9" }
+    if ($found.ExitCode -ne 0 -or -not $found.Output) { return $null }
+    $python = ($found.Output -split "`r?`n")[-1].Trim()
+    $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
+    try {
+        Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
+    } catch {
+        return $null
+    } finally {
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+    }
+    $rows = @($result.Output -split "`r?`n" | ForEach-Object {
+        $part = $_ -split "`t", 3
+        if ($part.Count -eq 3) { [pscustomobject]@{ Kind = $part[0]; Client = $part[1]; Text = $part[2] } }
+    })
+    if ($rows.Count -eq 0 -and $result.ExitCode -ne 0) { return $null }
+    return ,$rows
+}
+
+function Show-CsaHistoryPreview {
+    $rows = Invoke-CsaHistoryTool @('plan')      # not in @(...): the list would be nested in another
+    foreach ($row in $rows) {
+        if ($row) { Write-Host "                       $($row.Client): $($row.Text)" }
+    }
+}
+
+function Setup-HistoryRetention {
+    Write-Info "Keeping AI conversation history for at least 90 days"
+    $rows = Invoke-CsaHistoryTool @('apply')
+    if ($null -eq $rows) {
+        Write-Warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub). Nothing was changed."
+        return
+    }
+    foreach ($row in $rows) {
+        switch ($row.Kind) {
+            'done'    { Write-Success "$($row.Client) $($row.Text)" }
+            'ok'      { Write-Host "  $($row.Client): $($row.Text)" }
+            default   { Write-Warn "$($row.Client): $($row.Text)" }
+        }
+    }
+    foreach ($row in @($rows | Where-Object { $_.Kind -eq 'short' })) {
+        $name = if ($row.Client -eq 'Claude Code') { 'claude' } else { 'gemini' }
+        # Confirm-Step answers yes by itself when nobody is there, and that is not this person's yes.
+        if ($env:NONINTERACTIVE -eq '1') {
+            Write-Host "  Left as it is. Run this again in a terminal to be asked about raising it."
+        } elseif (Confirm-Step "Raise $($row.Client) to 90 days?") {
+            $raised = Invoke-CsaHistoryTool @('apply', '--raise', $name)
+            if ($null -ne $raised -and $raised.Count -gt 0 -and $raised[0].Kind -eq 'done') {
+                Write-Success "$($raised[0].Client) $($raised[0].Text)"
+            } else {
+                Write-Warn "Not raised$(if ($null -ne $raised -and $raised.Count -gt 0) { ": $($raised[0].Text)" })"
+            }
+        } else {
+            Write-Host "  Left as it is."
+        }
+    }
+}
+
 function Main {
     Write-Info "Cloud Security Alliance - Windows AI Tools Setup $ScriptVersion"
 
@@ -2902,6 +2973,7 @@ function Main {
     Install-Codex
     Install-Gemini
     Setup-ClaudeEnv
+    Setup-HistoryRetention
     Setup-PluginMarketplaces
     Install-Plugins
     Register-CSAMcpServer

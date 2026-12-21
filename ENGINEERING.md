@@ -93,6 +93,7 @@ scripts/
   csa-plugins.txt            # public plugin list, fetched from HEAD at runtime
   csa-plugins-internal.txt   # CSA-internal plugin list, same
   csa-mcp-registrations.py   # CSA MCP registration audit and repair, fetched from HEAD at runtime (macOS)
+  csa-history-retention.py   # 90 days of AI conversation history, fetched from HEAD at runtime (both platforms)
 tools/
   check-all.sh               # everything CI runs, locally, in one command
   check-*.py                 # fourteen repo-specific checks; all fourteen also run in CI
@@ -790,6 +791,24 @@ window, so `windows-ai-tools.ps1` always makes its own list and removes it in it
 other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a list nobody shows.
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
+
+### Conversation history
+
+Claude Code and Gemini CLI delete conversations after 30 days by default
+([#203](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/203)). `setup_history_retention` /
+`Setup-HistoryRetention` fetch `csa-history-retention.py` and run it, so both platforms share one
+implementation. It is one file because Windows PowerShell 5.1's `ConvertTo-Json` can't be trusted
+with someone's settings: it cuts nesting off at two levels by default and reformats the rest.
+
+- **90 days is a floor, not a value.** Missing is set; longer, or deletion turned off, is left alone.
+- **A shorter value is somebody's choice.** It is raised only after a yes from a person, so a run with
+  `NONINTERACTIVE` set leaves it and says so, although `confirm` would answer yes.
+- **A settings file that isn't plain JSON is left alone.** Gemini CLI allows comments, and rewriting
+  the file would drop them.
+- **Only the current Claude Code profile is covered**, the one `CLAUDE_CONFIG_DIR` names. Managed and
+  project settings can still override it.
+
+Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 
 ### A Homebrew that belongs to another account
 

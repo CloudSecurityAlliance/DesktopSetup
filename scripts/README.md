@@ -17,7 +17,7 @@ Ten scripts, five macOS/Windows pairs, each self-contained and idempotent:
   fast path
 - **`clone-and-claude.sh`** / **`clone-and-claude.ps1`** — clone a CSA repo and start Claude Code
 
-Two Python tools and two lists:
+Three Python tools and two lists:
 
 - **`csa-claude-connectors.py`** — disable chosen claude.ai connectors so the CSA Google MCP
   servers are used instead. No script runs it; you do. Report-only unless `--apply`. Each file it
@@ -30,4 +30,8 @@ Two Python tools and two lists:
   ([#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184)). Before each change
   it copies the config to `.bak-<stamp>`, under the same name and three-copy limit as
   `csa-claude-connectors.py`, and **those copies hold the config's secrets**
+- **`csa-history-retention.py`** — keeps AI conversation history for at least 90 days
+  ([#203](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/203)). The `ai-tools` and
+  `update` scripts on both platforms fetch and run it. `plan` changes nothing, `apply` fills in a
+  missing value, and only `apply --raise claude` (or `gemini`) changes a shorter one
 - **`csa-plugins.txt`** / **`csa-plugins-internal.txt`** — the plugin lists, fetched at runtime

@@ -168,6 +168,10 @@ check python3 tests/test_marketplace_https.py --self-test
 check python3 tests/test_brew_access.py
 check python3 tests/test_brew_access.py --self-test
 
+step "AI conversation history is kept for 90 days, and nobody's own choice is overridden"
+check python3 tests/test_history_retention.py
+check python3 tests/test_history_retention.py --self-test
+
 step "a run that fails says so, in its exit status and in the closing list"
 check python3 tests/test_failures_are_reported.py
 check python3 tests/test_failures_are_reported.py --self-test

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""AI agents keep their conversation history for at least 90 days, and nobody's choice is overridden (#203).
+
+Runs csa-history-retention.py against throwaway home folders, and the step in the two macOS scripts
+with a stand-in for curl that hands it the same file. Nothing is downloaded and no real settings are read.
+
+`--self-test` (ADR-005) runs the same cases against copies broken on purpose; each must fail.
+
+    python3 tests/test_history_retention.py [--self-test]
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+TOOL = "csa-history-retention.py"
+STEPS = ("macos-ai-tools.sh", "macos-update.sh")
+CLAUDE, GEMINI = ".claude/settings.json", ".gemini/settings.json"
+
+
+class Failed(Exception):
+    pass
+
+
+def expect(ok: bool, what: str) -> None:
+    if not ok:
+        raise Failed(what)
+
+
+class Home:
+    """A home folder with `claude` and `gemini` on PATH unless told otherwise."""
+
+    def __init__(self, tools: dict, commands=("claude", "gemini")):
+        self.tools, self.temp = tools, tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.temp.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in commands:
+            (self.bin / name).write_text("#!/bin/sh\n")
+            (self.bin / name).chmod(0o755)
+        (self.root / TOOL).write_text(tools[TOOL], encoding="utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.temp.cleanup()
+
+    def write(self, name: str, raw) -> pathlib.Path:
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(raw if isinstance(raw, bytes) else json.dumps(raw).encode())
+        return path
+
+    def json(self, name: str):
+        return json.loads((self.root / name).read_text(encoding="utf-8-sig"))
+
+    def env(self, **more: str) -> dict:
+        return {"HOME": str(self.root), "USERPROFILE": str(self.root), "PATH": f"{self.bin}:/usr/bin:/bin", **more}
+
+    def tool(self, *args: str, **more: str):
+        done = subprocess.run([sys.executable, "-I", str(self.root / TOOL), *args], env=self.env(**more),
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        rows = [line.split("\t", 2) for line in done.stdout.splitlines()]
+        expect("Traceback" not in done.stderr, f"it crashed: {done.stderr[-300:]}")
+        return done.returncode, {client: (kind, text) for kind, client, text in rows}
+
+    def step(self, script: str, call: str, answer: str = "", **more: str):
+        text = self.tools[script]
+        start = text.index("# Runs the tool with the given arguments and prints its lines.")
+        block = text[start:text.index("# ── Main ─", start)]
+        confirm = re.search(r"^confirm\(\) \{.*?^\}\n", text, re.S | re.M).group(0)
+        code = (f"set -euo pipefail\nCSA_RAW_BASE=https://example.invalid/scripts\n"
+                "info() { echo \"INFO $*\"; }\nsuccess() { echo \"DONE $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
+                "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n"
+                f"csa_registrations_python() {{ printf '%s\\n' \"${{TEST_PYTHON-}}\"; }}\n"
+                "curl() { if [[ -n \"${CURL_FAILS-}\" ]]; then return 22; fi; cat \"$HOME/" + TOOL + "\"; }\n"
+                f"{confirm}{block}\n{call}\necho FINISHED\n")
+        env = self.env(TEST_PYTHON=sys.executable)
+        env.update(more)
+        done = subprocess.run(["/bin/bash", "-c", code], env=env, input=answer, capture_output=True, text=True,
+                              encoding="utf-8", timeout=60)
+        expect(done.stdout.endswith("FINISHED\n"), f"the step ended the run: {done.stdout[-200:]}{done.stderr[-300:]}")
+        return done.stdout
+
+
+def missing_values_are_set(tools):
+    with Home(tools) as h:
+        code, plan = h.tool("plan")
+        expect(code == 0 and plan["Claude Code"][0] == plan["Gemini CLI"][0] == "set", f"the plan says {plan}")
+        expect(not (h.root / ".claude").exists() and not (h.root / ".gemini").exists(), "plan wrote something")
+        code, out = h.tool("apply")
+        expect(code == 0 and out["Claude Code"][0] == out["Gemini CLI"][0] == "done", f"apply says {out}")
+        expect(h.json(CLAUDE) == {"cleanupPeriodDays": 90}, "Claude Code's setting")
+        expect(h.json(GEMINI) == {"general": {"sessionRetention": {"enabled": True, "maxAge": "90d"}}}, "Gemini CLI's setting")
+        expect(stat.S_IMODE((h.root / CLAUDE).stat().st_mode) == 0o600, "a new file others can read")
+        before = (h.root / CLAUDE).read_bytes(), (h.root / GEMINI).read_bytes()
+        code, out = h.tool("apply")
+        expect(code == 0 and out["Claude Code"][0] == out["Gemini CLI"][0] == "ok", "a second run found work to do")
+        expect(before == ((h.root / CLAUDE).read_bytes(), (h.root / GEMINI).read_bytes()), "a second run changed a file")
+
+
+def everything_else_is_kept(tools):
+    with Home(tools) as h:
+        old = '\ufeff{\r\n    "theme": "caf\u00e9",\r\n    "hooks": {"z": [1, 2.50, null], "a": true}\r\n}\r\n'
+        path = h.write(CLAUDE, old.encode("utf-8"))
+        path.chmod(0o640)
+        h.write(GEMINI, {"general": {"vimMode": True}, "mcpServers": {"x": {"command": "y"}}})
+        h.tool("apply")
+        raw = path.read_bytes()
+        expect(raw.startswith(b"\xef\xbb\xbf{\r\n    \"theme\"") and raw.endswith(b"}\r\n"), "the file's own format is lost")
+        expect(b"\n" not in raw.replace(b"\r\n", b""), "mixed line endings")
+        expect("caf\u00e9".encode() in raw, "text was turned into escapes")
+        expect(list(h.json(CLAUDE)) == ["theme", "hooks", "cleanupPeriodDays"], "keys moved or went")
+        expect(h.json(CLAUDE)["hooks"] == {"z": [1, 2.5, None], "a": True}, "another setting changed")
+        expect(stat.S_IMODE(path.stat().st_mode) == 0o640, "the file's permissions changed")
+        expect(h.json(GEMINI) == {"general": {"vimMode": True, "sessionRetention": {"enabled": True, "maxAge": "90d"}},
+                                  "mcpServers": {"x": {"command": "y"}}}, "Gemini CLI's other settings")
+        expect(sorted(p.name for p in path.parent.iterdir()) == ["settings.json"], "a temporary file was left behind")
+
+
+def a_link_stays_a_link(tools):
+    with Home(tools) as h:
+        real = h.write("dotfiles/claude.json", {"theme": "dark"})
+        (h.root / ".claude").mkdir()
+        (h.root / CLAUDE).symlink_to(real)
+        h.tool("apply")
+        expect((h.root / CLAUDE).is_symlink(), "the link was replaced by a file")
+        expect(json.loads(real.read_text()) == {"theme": "dark", "cleanupPeriodDays": 90}, "the linked file")
+
+
+def a_choice_is_never_overridden(tools):
+    for days, age in ((365, "120d"), (90, "3m"), (99999, "13w"), (90, "2160h")):
+        with Home(tools) as h:
+            files = h.write(CLAUDE, {"cleanupPeriodDays": days}), h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": age}}})
+            before = [p.read_bytes() for p in files]
+            _, out = h.tool("apply")
+            h.tool("apply", "--raise", "claude"), h.tool("apply", "--raise", "gemini")
+            expect(out["Claude Code"][0] == out["Gemini CLI"][0] == "ok", f"{days} and {age}: {out}")
+            expect(before == [p.read_bytes() for p in files], f"{days} or {age} was changed")
+    with Home(tools) as h:
+        path = h.write(GEMINI, {"general": {"sessionRetention": {"enabled": False}}})
+        before = path.read_bytes()
+        _, out = h.tool("apply")
+        expect(out["Gemini CLI"][0] == "ok" and path.read_bytes() == before, "automatic deletion was turned off, and that was touched")
+
+
+def a_shorter_choice_is_raised_only_when_asked(tools):
+    with Home(tools) as h:
+        rule = {"enabled": True, "maxAge": "2w", "minRetention": "1d"}
+        files = h.write(CLAUDE, {"cleanupPeriodDays": 7}), h.write(GEMINI, {"general": {"sessionRetention": rule}})
+        before = [p.read_bytes() for p in files]
+        _, out = h.tool("apply")
+        expect(out["Claude Code"][0] == out["Gemini CLI"][0] == "short", f"apply says {out}")
+        expect("7 days" in out["Claude Code"][1] and "2w" in out["Gemini CLI"][1], "the present value isn't shown")
+        expect(before == [p.read_bytes() for p in files], "a shorter choice was changed without asking")
+        h.tool("apply", "--raise", "claude")
+        expect(h.json(CLAUDE) == {"cleanupPeriodDays": 90}, "claude was not raised")
+        expect(files[1].read_bytes() == before[1], "raising claude changed gemini")
+        h.tool("apply", "--raise", "gemini")
+        expect(h.json(GEMINI) == {"general": {"sessionRetention": {**rule, "maxAge": "90d"}}}, "gemini was not raised")
+
+
+def what_it_cannot_read_it_leaves(tools):
+    bad = [b"{ // a comment\n}", b'{"a": 1, "a": 2}', b"[]", b"{", b"\xff\xfe{}", b'{"x": NaN}']
+    values = [{"cleanupPeriodDays": v} for v in ("90", True, 0, -1, None, [])]
+    for raw in bad + [json.dumps(v).encode() for v in values]:
+        with Home(tools, ("claude",)) as h:
+            path = h.write(CLAUDE, raw)
+            code, out = h.tool("apply")
+            h.tool("apply", "--raise", "claude")
+            expect(code == 1 and out["Claude Code"][0] == "problem", f"{raw!r}: {out}")
+            expect(path.read_bytes() == raw, f"{raw!r} was changed")
+    for value in ({"general": 1}, {"general": {"sessionRetention": []}}, {"general": {"sessionRetention": {"maxAge": "0d"}}},
+                  {"general": {"sessionRetention": {"maxAge": 90}}}, {"general": {"sessionRetention": {"maxAge": "90 days"}}}):
+        with Home(tools, ("gemini",)) as h:
+            path = h.write(GEMINI, value)
+            before = path.read_bytes()
+            code, out = h.tool("apply")
+            expect(code == 1 and out["Gemini CLI"][0] == "problem" and path.read_bytes() == before, f"{value}: {out}")
+
+
+def a_count_is_reported(tools):
+    with Home(tools, ("gemini",)) as h:
+        h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "120d", "maxCount": 50}}})
+        _, out = h.tool("apply")
+        expect(out["Gemini CLI"][0] == "note" and "newest 50" in out["Gemini CLI"][1], f"{out}")
+
+
+def only_what_is_installed(tools):
+    with Home(tools, ()) as h:
+        code, out = h.tool("apply")
+        expect(code == 0 and out == {}, f"nothing is installed, and it says {out}")
+        expect(sorted(p.name for p in h.root.iterdir()) == ["bin", TOOL], "it made a settings file for a client nobody has")
+    with Home(tools, ("codex", "agy")) as h:
+        _, out = h.tool("plan")
+        expect(out["Codex"][0] == "ok" and out["Antigravity CLI"][0] == "note", f"{out}")
+        expect("can't be promised" in out["Antigravity CLI"][1], "it promises 90 days for Antigravity")
+
+
+def a_profile_folder_is_followed(tools):
+    with Home(tools, ("claude",)) as h:
+        h.tool("apply", CLAUDE_CONFIG_DIR=str(h.root / "work"))
+        expect(h.json("work/settings.json") == {"cleanupPeriodDays": 90}, "CLAUDE_CONFIG_DIR was ignored")
+        expect(not (h.root / ".claude").exists(), "the other profile was changed")
+
+
+def the_step_sets_and_shows(tools):
+    for script in STEPS:
+        with Home(tools) as h:
+            out = h.step(script, "csa_history_preview")
+            expect("Claude Code: deletes conversations after 30 days" in out, f"{script}: the plan doesn't say it: {out}")
+            expect(not (h.root / ".claude").exists(), f"{script}: the plan wrote a file")
+            out = h.step(script, "setup_history_retention")
+            expect("DONE Claude Code now keeps" in out and "DONE Gemini CLI now keeps" in out, f"{script}: {out}")
+            expect(h.json(CLAUDE) == {"cleanupPeriodDays": 90}, f"{script}: not set")
+
+
+def the_step_asks_before_raising(tools):
+    for script in STEPS:
+        for answer, more, claude, gemini in (("n\ny\n", {}, 7, "90d"), ("y\nn\n", {}, 90, "7d"), ("", {}, 7, "7d"),
+                                             ("", {"NONINTERACTIVE": "1"}, 7, "7d"), ("", {"NONINTERACTIVE": "true"}, 7, "7d")):
+            with Home(tools) as h:
+                h.write(CLAUDE, {"cleanupPeriodDays": 7})
+                h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "7d"}}})
+                out = h.step(script, "setup_history_retention", answer, **more)
+                got = h.json(CLAUDE)["cleanupPeriodDays"], h.json(GEMINI)["general"]["sessionRetention"]["maxAge"]
+                expect(got == (claude, gemini), f"{script}, answering {answer!r} {more}: {got}\n{out}")
+
+
+def the_step_never_ends_the_run(tools):
+    for script in STEPS:
+        for more in ({"CURL_FAILS": "1"}, {"TEST_PYTHON": ""}, {"TEST_PYTHON": "/usr/bin/false"}):
+            with Home(tools) as h:
+                h.step(script, "csa_history_preview", **more)
+                out = h.step(script, "setup_history_retention", **more)
+                expect("WARN Couldn't check" in out, f"{script} {more}: says nothing: {out}")
+        with Home(tools) as h:
+            h.write(CLAUDE, b"{")
+            out = h.step(script, "setup_history_retention")
+            expect("WARN Claude Code:" in out and "DONE Gemini CLI" in out, f"{script}: one bad file stopped the other: {out}")
+
+
+CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
+         a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
+         only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
+         the_step_asks_before_raising, the_step_never_ends_the_run]
+
+# (file, what is there, what a mistake would put there)
+BREAKS = [
+    (TOOL, 'and (kind == "set" or raised)', "and True"),
+    (TOOL, "if days < DAYS:", "if days != DAYS:"),
+    (TOOL, "* HOURS[m[2]] < DAYS * 24", "< DAYS"),
+    (TOOL, 'if rule.get("enabled") is False:', "if False:"),
+    (TOOL, "os.path.realpath(path)", "path"),
+    (TOOL, "object_pairs_hook=unique, ", ""),
+    (TOOL, "ensure_ascii=False", "ensure_ascii=True"),
+    (TOOL, 'if "\\r\\n" in old:', "if False:"),
+    (TOOL, "os.chmod(temp, stat.S_IMODE(os.stat(self.path).st_mode))", "pass"),
+    (TOOL, 'os.environ.get("CLAUDE_CONFIG_DIR") or ', ""),
+    (TOOL, "isinstance(days, bool) or ", ""),
+    (TOOL, 'if not (shutil.which("claude") or os.path.isdir(folder)):', "if False:"),
+    ("macos-ai-tools.sh", 'if [[ -n "${NONINTERACTIVE-}" ]]; then\n      echo "  Left', 'if false; then\n      echo "  Left'),
+    ("macos-update.sh", 'elif confirm "Raise $client to 90 days?"; then', "elif true; then"),
+    ("macos-update.sh", 'out="$(csa_history_tool apply)" || rc=$?', 'out="$(csa_history_tool apply)"'),
+    ("macos-ai-tools.sh", 'out="$(csa_history_tool plan)" || true', 'out="$(csa_history_tool apply)" || true'),
+]
+
+
+def problems(tools) -> list:
+    found = []
+    for case in CASES:
+        try:
+            case(tools)
+        except (Failed, OSError, KeyError, ValueError) as e:      # a file or line that isn't there
+            found.append(f"{case.__name__}: {e}")
+    return found
+
+
+def main() -> int:
+    tools = {name: (SCRIPTS / name).read_text(encoding="utf-8") for name in (TOOL, *STEPS)}
+    if sys.argv[1:] != ["--self-test"]:
+        found = problems(tools)
+        for line in found:
+            print(f"FAIL {line}")
+        print(f"{len(CASES) - len(found)} of {len(CASES)} cases passed")
+        return 1 if found else 0
+    missed = 0
+    for name, old, new in BREAKS:
+        if tools[name].count(old) != 1:
+            print(f"FAIL {name}: {tools[name].count(old)} places hold {old!r}")
+            missed += 1
+        elif not problems({**tools, name: tools[name].replace(old, new)}):
+            print(f"FAIL {name}: no case notices {old!r} becoming {new!r}")
+            missed += 1
+    print(f"self-test: {len(BREAKS) - missed} of {len(BREAKS)} mistakes caught")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
