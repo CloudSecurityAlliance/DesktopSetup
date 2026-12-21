@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-11-14T06:16Z"
+$ScriptVersion = "2026-12-21T19:48Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2250,6 +2250,7 @@ function Invoke-CSAInternalSetup {
             Write-Info "$m is listed here but not yet in the gate repo; skipping it"
         }
     }
+    $failed = @()
     foreach ($name in $CSA_INTERNAL_SETUPS) {
         $encoded = Invoke-NativeOutput { gh api "repos/$CSA_MCP_GATE_REPO/contents/internal-setup/$name" --jq '.content' }
         # `continue`, not `return`: a setup script that is absent - not merged yet, or
@@ -2279,12 +2280,51 @@ function Invoke-CSAInternalSetup {
         $env:CSA_NESTED = '1'
         $env:CSA_PYTHON_PREFERRED = $CsaPythonPreferred
         try { & ([ScriptBlock]::Create($script)) }
-        catch { Write-Warn "CSA internal setup ($name) reported a problem: $_" }
+        catch {
+            Write-Warn "CSA internal setup ($name) reported a problem: $_"
+            $failed += ($name -replace '-setup\.ps1$', '')
+        }
         finally {
             $env:CSA_NESTED = $prevNested
             $env:CSA_PYTHON_PREFERRED = $prevPyPref
         }
     }
+    # The warning above scrolls away, and a setup that died partway has usually added its own
+    # "sign in" to-do already, so without this the server looks installed (#154). Order 5: before
+    # restarts and sign-ins, which may not work until the setup has finished.
+    # Known gap: this sees a setup that THROWS. One that warns and returns still looks finished
+    # from here; that half belongs to the setup scripts in the gate repo (#184).
+    if ($failed.Count -gt 0) {
+        Add-CsaInternalTodo 5 ("Finish setting up {0}: setup stopped partway. Run this script again; if it stops again, send the debug log" -f ($failed -join ', '))
+    }
+    Show-ClaudeDesktopFirstRun
+}
+
+# Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
+# *-update). It must reach the person either way.
+function Add-CsaInternalTodo {
+    param([int]$Order, [string]$Title)
+    if (Has-Command 'Add-CsaTodo') {
+        if (Add-CsaTodo $Order $Title '-' '-') { return }
+    }
+    Write-Warn $Title
+}
+
+# Every internal setup registers with Claude Desktop only if %APPDATA%\Claude exists, and Desktop
+# creates its data folder the first time it opens. On a fresh machine Desktop was installed
+# moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
+#
+# Both places are checked, because the current Desktop is an MSIX package and Windows may keep a
+# package's data under LocalCache instead. If either exists, Desktop has been opened, and telling
+# the person to open it would be a to-do that never goes away. Which one it uses is unmeasured
+# (#184).
+function Show-ClaudeDesktopFirstRun {
+    if (Test-Path (Join-Path $env:APPDATA 'Claude')) { return }
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude')) { return }
+    # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
+    $installed = Invoke-NativeOutput { winget list --id Anthropic.Claude --exact --accept-source-agreements }
+    if (-not $installed -or -not ($installed | Select-String -SimpleMatch 'Anthropic.Claude')) { return }
+    Add-CsaInternalTodo 15 'Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it'
 }
 
 # ── Plugin install ──────────────────────────────────────────────────

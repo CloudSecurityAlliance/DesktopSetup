@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-11-15T17:25Z"
+SCRIPT_VERSION="2026-12-21T19:48Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -170,8 +170,17 @@ csa_debug_hint() {
 # log exists precisely so somebody can report a failure. The one moment you need to know where
 # the log is, the script did not tell you. It also said nothing at all about having stopped: a
 # real run died mid-way and printed no error, no status, no pointer, and simply looked finished.
+#
+# A status of 0 is not enough to call a run finished. On macOS's /bin/bash 3.2, a `set -u` abort
+# (an unbound variable) reaches an EXIT trap with $? already 0, and the script then exits 0: a
+# crash that reports success (#200). So the last line of the script sets CSA_COMPLETED, and an
+# exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
+# the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
   local status=$?
+  if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
+    status=1
+  fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
     warn "stopped early (exit $status). The last line above is where it got to."
@@ -185,11 +194,13 @@ csa_on_exit() {
     rm -rf "$CSA_REG_DIR" || true
   fi
   csa_debug_hint
-  return $status
+  exit "$status"
 }
 # csa_on_exit removes CSA_REG_DIR with rm -rf, so it is never taken from the environment: only
 # csa_registrations_dir sets it, to a directory mktemp made for this run.
 unset CSA_REG_DIR
+# Nor is CSA_COMPLETED: only this script's own last line may say that it finished.
+unset CSA_COMPLETED
 trap csa_on_exit EXIT
 
 
@@ -927,3 +938,5 @@ main() {
 }
 
 main "$@"
+# Must stay the last line: csa_on_exit calls any exit without it a failure (#200).
+CSA_COMPLETED=1

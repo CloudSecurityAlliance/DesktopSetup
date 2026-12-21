@@ -5133,7 +5133,7 @@ def wiring_inherited_reg_dir_never_removed():
             victim = rig.root / "somebody-elses"
             victim.mkdir()
             (victim / "keep").write_text("x", encoding="utf-8")
-            rc, out, err = rig.run(name, body + "exit 0", env={"CSA_REG_DIR": str(victim)})
+            rc, out, err = rig.run(name, body + "CSA_COMPLETED=1", env={"CSA_REG_DIR": str(victim)})
             kept = (victim / "keep").exists()
         expect(rc == 0 and kept, f"{name}: an inherited CSA_REG_DIR was removed: {err[-300:]}")
         if name in MAC_ENTRY:
@@ -6056,7 +6056,7 @@ WIRING_MUTATIONS = [
      '    rm -rf "$CSA_REG_DIR" || true\n  fi\n  csa_debug_hint', "    :\n  fi\n  csa_debug_hint",
      MAC_ENTRY),
     ("wiring_inherited_reg_dir_never_removed", "take CSA_REG_DIR from the environment",
-     "unset CSA_REG_DIR\ntrap csa_on_exit EXIT\n", "trap csa_on_exit EXIT\n", EXIT_HOOKED),
+     "\nunset CSA_REG_DIR\n# Nor is", "\n# Nor is", EXIT_HOOKED),
     ("wiring_fetch_failure_says_skipped", "take a failed fetch for a fetched file",
      '      rm -f "$dest.part"\n      return 0\n', '      rm -f "$dest.part"\n', MAC_ENTRY),
     ("wiring_download_not_python_skipped", "run the preview's download without the probe",

@@ -223,6 +223,10 @@ jobs:
         run: python3 tests/test_codex_migration.py
       - name: The update plan says when its Homebrew list may be behind what brew update will see (TODO H3)
         run: python3 tests/test_brew_outdated_plan.py
+      - name: A run that fails says so, in its exit status and in the closing list (#200, #154, #156)
+        run: |
+          python3 tests/test_failures_are_reported.py
+          python3 tests/test_failures_are_reported.py --self-test
       - name: The plan must cover what main() runs (#80)
         run: python3 tools/check-plan-covers-steps.py
 

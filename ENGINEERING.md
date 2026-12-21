@@ -771,7 +771,8 @@ Now any script or nested setup script appends to `CSA_TODO_FILE`, tab-separated:
 <order>\t<title>\t<in-claude>\t<terminal>
 ```
 
-Orders: **10** restart, **20** sign in, **30** needs someone else, **40+** the installer's own.
+Orders: **5** finish a setup that stopped, **10** restart, **15** open Claude Desktop, **20** sign in,
+**30** needs someone else, **40+** the installer's own.
 Items are de-duplicated on the item, and the list renders **last** — nothing may print after it
 or it stops being the final thing on screen, which was the original defect.
 
@@ -783,6 +784,24 @@ Windows user once missed "restart Claude Desktop" entirely because three calls i
 discarded that return.
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
+
+### A run that fails says so
+
+`tests/test_failures_are_reported.py` and `tests/FailuresAreReported.Tests.ps1` hold these:
+
+- **The last line of every macOS script sets `CSA_COMPLETED=1`, and it must stay the last line.** On
+  `/bin/bash` 3.2 a `set -u` abort reaches the EXIT trap with status 0, so a crash used to exit 0.
+  `csa_on_exit` now treats any exit without that line as a failure
+  ([#200](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/200)). An early, deliberate
+  success would have to set it too; there is none today. The Windows scripts have had
+  `$script:CsaCompleted` for their log's last line.
+- **An internal setup that fails is named at the end of the run**, in the to-do list or, where there is
+  none, as the closing warning
+  ([#154](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/154)). On Windows this sees a
+  setup that throws, not one that warns and returns.
+- **A Claude Desktop that has never been opened is mentioned**, because the internal setups register
+  with it only once its data folder exists
+  ([#156](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/156)).
 
 ---
 
