@@ -789,6 +789,17 @@ other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a lis
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
 
+### Marketplaces and a leftover SSH rule
+
+Claude Code adds a marketplace over SSH, then falls back to HTTPS by itself. A machine once set up for
+SSH may still have the git rule `url."git@github.com:".insteadOf "https://github.com/"`, which turns the
+fallback back into SSH, so with no SSH key every marketplace fails
+([#152](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/152)). `csa_marketplace_add` /
+`Add-CsaMarketplace` out-rank that rule with a longer one, passed in the environment of that one command.
+`note_github_over_ssh` / `Show-GitHubOverSsh` give the command that removes the rule, only when it is
+there and SSH fails. Never change the person's git config for them.
+Tests: `tests/test_marketplace_https.py` and `tests/MarketplaceHttps.Tests.ps1`.
+
 ### A run that fails says so
 
 `tests/test_failures_are_reported.py` and `tests/FailuresAreReported.Tests.ps1` hold these:
@@ -1326,11 +1337,11 @@ Every one carries `Cache-Control: no-cache`. Keep it.
 
 ```bash
 # macOS — work tools / AI tools / update everything / CSA layer only
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" -- ORG/REPO
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO
 ```
 
 ```powershell
@@ -1342,7 +1353,11 @@ irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/sc
 $env:CSA_REPO='ORG/REPO'; irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 ```
 
-The macOS `bash -c "$(...)"` form — **not** a pipe — is required to preserve interactive stdin.
+The macOS form downloads first and runs second. **Not a pipe:** the scripts ask questions, so stdin must
+stay the terminal. **Not `bash -c "$(curl ...)"`:** when the download fails that runs an empty program
+and exits 0 ([#222](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/222)).
+`tests/test_install_command.py` runs every documented command against a failing download. On Windows a
+failed `irm` already stops the line.
 
 ---
 

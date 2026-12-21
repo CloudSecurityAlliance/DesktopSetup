@@ -22,11 +22,11 @@
 # The lists themselves are CSA_CORE_APPS and CSA_DEV_TOOLS below; this comment is a summary.
 #
 # Usage:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)"
+#   s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s"
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T20:30Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -55,7 +55,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   CSA_DEBUG=1 bash -c "$(curl -fsSL .../macos-update.sh)"
+#   s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s"
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -102,7 +102,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `bash -c "$(curl ...)"`, which passes no argument vector for a flag to arrive in.
+# `s="$(curl ...)" && bash -c "$s"`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -160,7 +160,7 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    CSA_DEBUG=1 bash -c "$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)"\n' \
+    printf '    s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"\n' \
       "$CSA_RAW_BASE" "$SCRIPT_LABEL"
   fi
 }
@@ -556,12 +556,16 @@ install_homebrew() {
     return 0
   fi
 
+  # Downloaded first: bash -c "$(curl ...)" runs an empty program, and succeeds, when curl fails.
+  local installer
   info "Installing Homebrew"
+  installer="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    || abort "Homebrew's installer could not be downloaded."
   if [[ -n "${NONINTERACTIVE-}" ]]; then
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    NONINTERACTIVE=1 /bin/bash -c "$installer" \
       || abort "Homebrew installation failed."
   else
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    /bin/bash -c "$installer" \
       || abort "Homebrew installation failed."
   fi
   ensure_brew_in_path
@@ -894,7 +898,7 @@ summary() {
   fi
   echo ""
   echo "  To install AI tools (Claude Code, Codex, Gemini):"
-  echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\""
+  echo "    s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\""
   echo ""
 
   # PATH reload banner

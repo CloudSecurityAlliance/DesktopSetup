@@ -8,17 +8,17 @@
 #
 # Prerequisites: git, gh (authenticated), claude
 # Missing tools?  Run the AI tools installer first:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)"
+#   s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s"
 #
 # Usage:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" -- ORG/REPO
+#   s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO
 #
 # Example:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" -- CloudSecurityAlliance-Internal/Training-Documentation
+#   s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- CloudSecurityAlliance-Internal/Training-Documentation
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T20:30Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -47,7 +47,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   CSA_DEBUG=1 bash -c "$(curl -fsSL .../macos-update.sh)"
+#   s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s"
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -94,7 +94,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `bash -c "$(curl ...)"`, which passes no argument vector for a flag to arrive in.
+# `s="$(curl ...)" && bash -c "$s"`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -152,7 +152,7 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    CSA_DEBUG=1 bash -c "$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)"\n' \
+    printf '    s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"\n' \
       "$CSA_RAW_BASE" "$SCRIPT_LABEL"
   fi
 }
@@ -215,10 +215,10 @@ if [[ -z "$REPO_SLUG" ]]; then
   error "No repository specified."
   echo ""
   echo "  Usage:"
-  echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" -- ORG/REPO"
+  echo "    s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- ORG/REPO"
   echo ""
   echo "  Example:"
-  echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" -- CloudSecurityAlliance-Internal/Training-Documentation"
+  echo "    s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- CloudSecurityAlliance-Internal/Training-Documentation"
   echo ""
   exit 1
 fi
@@ -258,13 +258,13 @@ if [[ ${#MISSING[@]} -gt 0 ]]; then
   if ! has_command git || ! has_command gh; then
     echo "  First, install work tools (Git, GitHub CLI, and more):"
     echo ""
-    echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)\""
+    echo "    s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)\" && bash -c \"\$s\""
     echo ""
   fi
   if ! has_command claude; then
     echo "  Install AI tools (Claude Code, Codex, Gemini):"
     echo ""
-    echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\""
+    echo "    s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\""
     echo ""
   fi
   echo "  Then re-run this script."

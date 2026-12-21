@@ -14,7 +14,7 @@ Skilljar. That is the point — so the question stops being *"can the AI do this
 **macOS** — paste it into Terminal:
 
 ```bash
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s"
 ```
 
 **Windows** — PowerShell needs one setting changed first
@@ -197,7 +197,7 @@ Replace `ORG/REPO` with the real org and repository.
 
 ```bash
 # macOS
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" -- ORG/REPO
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO
 ```
 
 ```powershell
@@ -219,7 +219,7 @@ winget, npm or pip; it finishes in well under a minute.
 
 ```bash
 # macOS
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s"
 ```
 
 ```powershell
@@ -234,7 +234,7 @@ installed version first, so you can see what changed if something breaks.
 
 ```bash
 # macOS
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s"
 ```
 
 ```powershell
@@ -300,7 +300,7 @@ Optional, and independent of the AI tools.
 profile adds VS Code, AWS CLI and Wrangler.
 
 ```bash
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s"
 ```
 
 **Windows** — Git, GitHub CLI, 1Password, Slack, Zoom, Chrome, Microsoft Office, with the same
@@ -386,7 +386,7 @@ written to a file in your home directory. Works on **every** script here.
 ### macOS
 
 ```bash
-CSA_DEBUG=1 bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)"
+s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && CSA_DEBUG=1 bash -c "$s"
 ```
 
 `CSA_DEBUG=1` goes **before** `bash`, as a prefix on the same line. That is what makes it reach

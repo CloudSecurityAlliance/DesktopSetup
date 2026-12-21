@@ -223,6 +223,14 @@ jobs:
         run: python3 tests/test_codex_migration.py
       - name: The update plan says when its Homebrew list may be behind what brew update will see (TODO H3)
         run: python3 tests/test_brew_outdated_plan.py
+      - name: A failed download is not a success, in every documented macOS command (#222)
+        run: |
+          python3 tests/test_install_command.py
+          python3 tests/test_install_command.py --self-test
+      - name: A leftover SSH rule does not stop the marketplaces (#152)
+        run: |
+          python3 tests/test_marketplace_https.py
+          python3 tests/test_marketplace_https.py --self-test
       - name: A run that fails says so, in its exit status and in the closing list (#200, #154, #156)
         run: |
           python3 tests/test_failures_are_reported.py
