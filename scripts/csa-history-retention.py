@@ -319,9 +319,9 @@ def judge(s, rule, names):
         return "note", f"deletes by count only, keeping the newest {count}. Left alone", None
     also = f"{ALSO} the newest {count}, which can delete sooner" if count is not MISSING else ""
     if "maxAge" not in rule:
-        # The whole rule, when there is none: Gemini CLI reads `enabled` from the same place.
-        what = (s, names, f"{DAYS}d") if rule else (s, names[:-1], {"enabled": True, "maxAge": f"{DAYS}d"})
-        return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", what
+        # maxAge alone: Gemini CLI merges it with its own defaults. `enabled` is never written, because
+        # in older versions deletion was off by default, and writing it would turn it on (#203).
+        return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", (s, names, f"{DAYS}d")
     if hours(age) < DAYS * 24:
         return "short", f"set to delete conversations after {age}, in {s.shown}{also}", (s, names, f"{DAYS}d")
     return "note" if also else "ok", f"keeps conversations for {age}{also}", None

@@ -100,7 +100,7 @@ def missing_values_are_set(tools):
         code, out = h.tool("apply")
         expect(code == 0 and out["Claude Code"][0] == out["Gemini CLI"][0] == "done", f"apply says {out}")
         expect(h.json(CLAUDE) == {"cleanupPeriodDays": 90}, "Claude Code's setting")
-        expect(h.json(GEMINI) == {"general": {"sessionRetention": {"enabled": True, "maxAge": "90d"}}}, "Gemini CLI's setting")
+        expect(h.json(GEMINI) == {"general": {"sessionRetention": {"maxAge": "90d"}}}, "Gemini CLI's setting")
         expect(stat.S_IMODE((h.root / CLAUDE).stat().st_mode) == 0o600, "a new file others can read")
         before = (h.root / CLAUDE).read_bytes(), (h.root / GEMINI).read_bytes()
         code, out = h.tool("apply")
@@ -122,7 +122,7 @@ def everything_else_is_kept(tools):
         expect(list(h.json(CLAUDE)) == ["theme", "hooks", "cleanupPeriodDays"], "keys moved or went")
         expect(h.json(CLAUDE)["hooks"] == {"z": [1, 2.5, None], "a": True}, "another setting changed")
         expect(stat.S_IMODE(path.stat().st_mode) == 0o640, "the file's permissions changed")
-        expect(h.json(GEMINI) == {"general": {"vimMode": True, "sessionRetention": {"enabled": True, "maxAge": "90d"}},
+        expect(h.json(GEMINI) == {"general": {"vimMode": True, "sessionRetention": {"maxAge": "90d"}},
                                   "mcpServers": {"x": {"command": "y"}}}, "Gemini CLI's other settings")
         expect(sorted(p.name for p in path.parent.iterdir()) == ["settings.json"], "a temporary file was left behind")
 

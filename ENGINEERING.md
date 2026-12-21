@@ -814,6 +814,9 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   doesn't. A period JavaScript reads as false (`0`, `""`) with a count deletes by count only, and
   adding a period would add a second way to delete, so that is left alone too, as is a value of a type
   Gemini CLI reads its own way (`"false"`, `"9"`).
+- **Only `maxAge` is written, never `enabled`.** Gemini CLI merges the user's group with its own
+  defaults, so `maxAge` alone is enough. Older versions had deletion off by default, and writing
+  `enabled: true` would turn it on there.
 - **`system-defaults.json` may or may not count.** Gemini CLI skips it unless its owner and permissions,
   and its folders', pass a check of its own. Rather than copy that check, the step judges the person's
   settings with and without the file, and changes them only when both agree.
