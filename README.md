@@ -72,8 +72,9 @@ does now.
 | Codex | nothing: it has no such setting, and isn't known to delete sessions by age |
 | Antigravity CLI | nothing: it has no such setting, and is reported to keep only its 500 newest conversations, so 90 days can't be promised |
 
-A longer period, automatic deletion turned off, or a period set for the whole computer is left alone. If
-you chose a shorter one, you are asked before it is raised, and pressing Enter leaves it. Settings your
+A longer period, automatic deletion turned off, a period set for the whole computer, or Gemini CLI rules
+you set without a period are left alone. If you chose a shorter one, you are asked before it is raised,
+and pressing Enter leaves it. Settings your
 organization manages, or a project's own, can still set a different period, and a run doesn't look there.
 One case to know about: if a Gemini CLI project sets a `minRetention` longer than 30 days and up to 90, deletion
 is off in that project until a run sets 90 days for you, and then it is on.
