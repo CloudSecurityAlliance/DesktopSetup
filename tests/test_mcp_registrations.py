@@ -4959,25 +4959,10 @@ class Rig(object):
         try:
             out, err = p.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            stop_group(p)
-            raise Failed(f"{script}: the shell run did not finish within {timeout}s")
-        except BaseException:  # CaseTimeout above all: nothing the case started outlives it (#202)
-            stop_group(p)
-            raise
-        return p.returncode, out, err
-
-
-def stop_group(p):
-    """Kill the shell run `p` and everything in its group, and wait until they are gone, so that
-    the case's temporary folder can be removed."""
-    for _ in range(100):  # 5 s at most
-        try:
             os.killpg(p.pid, signal.SIGKILL)
-        except OSError:  # nothing left but what is already dead
-            break
-        if p.poll() is not None:
-            time.sleep(0.05)
-    p.communicate()
+            p.communicate()
+            raise Failed(f"{script}: the shell run did not finish within {timeout}s")
+        return p.returncode, out, err
 
 
 def rig_dir():
@@ -6186,7 +6171,49 @@ class CaseTimeout(BaseException):
 
 
 def on_case_alarm(signum, frame):
-    raise CaseTimeout()
+    # Before the case unwinds: its temporary folder can't be removed while something writes to it (#202).
+    try:
+        stop_descendants()
+    finally:
+        raise CaseTimeout()
+
+
+def stop_descendants():
+    """Kill every process this one started, and what those started, whatever group they are in. Each is
+    held still first, so that none can start another between the look and the kill."""
+    held = set()
+    for _ in range(50):
+        ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
+        out, _err = ps.communicate(timeout=10)
+        rows = [ln.split() for ln in out.splitlines()]
+        found = {os.getpid()}
+        while True:
+            more = {int(pid) for pid, parent, stat in rows
+                    if int(parent) in found and not stat.startswith("Z")} - found
+            if not more:
+                break
+            found |= more
+        new = found - held - {os.getpid(), ps.pid}
+        if not new:
+            break
+        for pid in new:
+            send(pid, signal.SIGSTOP)
+        held |= new
+    for pid in held:
+        send(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:  # until each is gone, or dead and waiting to be collected
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,stat="], capture_output=True, text=True, timeout=10).stdout
+        if not any(int(pid) in held and not stat.startswith("Z") for pid, stat in map(str.split, out.splitlines())):
+            break
+        time.sleep(0.05)
+
+
+def send(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except OSError:  # it ended by itself
+        pass
 
 
 def run_cases(only=None):
@@ -6298,8 +6325,9 @@ def case_timeout_self_test():
     return False
 
 
-# A case that never ends by itself: a shell that keeps writing to the case's folder, making it again if
-# it is gone, and a child of it that does the same. Run by leftovers_self_test only, in a runner of its own.
+# A case that never ends by itself: a shell, a child in its group and a child in a group of its own, each
+# writing to the case's folder and making it again if it is gone. Each records its process id outside it.
+# Run by leftovers_self_test only, in a runner of its own.
 STUCK_CASE = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -6308,9 +6336,12 @@ import test_mcp_registrations as m
 def stuck():
     with m.rig_dir() as t:
         rig = m.Rig(t)
-        d = str(rig.root) + "/busy"
-        write = "while :; do mkdir -p " + d + "; date > " + d + "/$1.$RANDOM; sleep 0.01; done 2>/dev/null"
-        rig.run(m.MAC_ENTRY[0], "set +e; trap '' PIPE; w() { " + write + "; }; w child & w shell")
+        rig.run(m.MAC_ENTRY[0], '''
+          set +e; trap '' PIPE
+          w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"
+                while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
+          w child & set -m; w own-group & set +m; w shell
+        ''', env={"SEEN": sys.argv[2], "BUSY": str(rig.root) + "/busy"})
 
 m.CASES[:] = [stuck]
 sys.exit(m.run_cases())
@@ -6318,27 +6349,32 @@ sys.exit(m.run_cases())
 
 
 def leftovers_self_test():
-    """A stopped case takes its shell, that shell's children and its temporary folder with it, and
-    is reported as stopped, not as a crash (#202)."""
+    """A stopped case takes everything it started and its temporary folder with it, and is reported as
+    stopped, not as a crash (#202)."""
     with tempfile.TemporaryDirectory(prefix="csa-reg-stopped-") as t:
-        t = os.path.realpath(t)
-        r = subprocess.run([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent)],
-                           env=dict(os.environ, CSA_TEST_CASE_TIMEOUT="2", TMPDIR=t),
-                           capture_output=True, text=True, timeout=60)
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=30)
-        running = [ln.strip() for ln in ps.stdout.splitlines() if t in ln]
-        for ln in running:
-            try:
-                os.kill(int(ln.split()[0]), signal.SIGKILL)
-            except OSError:
-                pass
-        time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
-        folders = os.listdir(t)
-    said = "FAIL  stuck: did not finish within 2s" in r.stdout
-    if r.returncode == 1 and said and not running and not folders:
+        seen, tmp = Path(t) / "seen", Path(t) / "tmp"
+        seen.mkdir()
+        tmp.mkdir()
+        try:
+            r = subprocess.run([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent), str(seen)],
+                               env=dict(os.environ, CSA_TEST_CASE_TIMEOUT="3", TMPDIR=str(tmp)),
+                               capture_output=True, text=True, timeout=60)
+        finally:
+            pids = {p.name: int(p.read_text() or 0) for p in seen.iterdir()}
+            started, running = sorted(n for n, pid in pids.items() if pid), []
+            for name in started:
+                try:
+                    os.kill(pids[name], signal.SIGKILL)
+                    running.append(name)
+                except OSError:
+                    pass
+            time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
+        folders = os.listdir(tmp)
+    said = "FAIL  stuck: did not finish within 3s" in r.stdout
+    if r.returncode == 1 and said and started == ["child", "own-group", "shell"] and not running and not folders:
         print("  ok    a stopped case left no process and no folder")
         return True
-    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, left {len(running)} process(es) and "
+    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, started {started}, left {running} running and "
           f"{len(folders)} folder(s)\n{r.stdout[-400:]}{r.stderr[-400:]}")
     return False
 

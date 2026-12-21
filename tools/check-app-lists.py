@@ -61,7 +61,8 @@ scripts but matches against TODAY's lists, and skips the stale-ALLOWED check):
 
 What it cannot check: that a list is RIGHT (that is a decision), that a consumer which reads the
 list renders every entry of it, or an install that avoids the calls above (`brew install` or
-`winget install` written out) or hides the name in a variable first.
+`winget install` written out) or hides the name in a variable first. It reads line by line, so it
+does not know a `<# #>` block comment, and reports a message that quotes an install call.
 
 Self-tests before it reports, on mutations of the real scripts it must fail and ones it must
 pass; `--self-test` prints each case.
@@ -101,7 +102,7 @@ class Spec:
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
-                re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s['\"]?{n}\b"),
+                re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b"),
             ]
         else:
             self.shown = "$" + name
@@ -305,9 +306,10 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
             out.append(f"{path}: {fn} does not build {what} from `{shown}`")
 
     where = functions_by_line(path, lines)
-    lit = re.compile(rf"(?<![\w-])(?:{INSTALLERS[path]})\s+(?!\"?\$)\S")
+    lit = re.compile(rf"(?<![\w-])(?:{INSTALLERS[path]})\s+(?!(?:-\w+\s+)?\"?\$)\S",
+                     re.I if path == WIN else 0)
     for i, line in enumerate(lines, 1):
-        if is_comment(line) or line.startswith("function ") or not lit.search(line):
+        if is_comment(line) or not lit.search(re.sub(r"^function\s+\S+", "", line)):
             continue
         fn = where.get(i, "the top level")
         if not any((path, fn, line.strip()) == entry[:3] for entry in ALLOWED_INSTALLS):
@@ -489,6 +491,12 @@ def self_test(verbose: bool) -> bool:
          swap(win, "\nfunction Show-Summary {\n",
               '\nfunction Show-Summary {\n    $x = Test-WingetInstalled "Microsoft.VisualStudioCode"\n'),
          ["matches 2 lines of Show-Summary"]),
+        ("a call in other letter case", WIN, swap(win, wrangler, wrangler + '    install-wingetpackage "Notion" "Notion.Notion"\n'),
+         ["Install-Dev installs by a literal call"]),
+        ("a literal named argument", WIN, swap(win, wrangler, wrangler + '    Install-WingetPackage -Label "Notion" -Id "Notion.Notion"\n'),
+         ["Install-Dev installs by a literal call"]),
+        ("a call in a one-line function", WIN, win + '\nfunction Add-Extra { Install-WingetPackage "Notion" "Notion.Notion" }\n',
+         ["installs by a literal call"]),
         ("an app added to an allowed line", MAC,
          swap(mac, "Run 'aws configure' to set up AWS credentials", "Run 'aws configure' to set up AWS credentials, then Slack"),
          ["names 'Slack'"]),
@@ -520,6 +528,7 @@ def self_test(verbose: bool) -> bool:
         ("a readonly re-declaration", MAC, "readonly CSA_DEV_TOOLS"),
         ("read -ra into the list", MAC, 'IFS=, read -ra CSA_CORE_APPS <<< "$x"'),
         ("read -r -a into the list", MAC, 'read -r -a CSA_DEV_TOOLS <<< "$x"'),
+        ("read -raNAME, written together", MAC, 'read -raCSA_CORE_APPS <<< "$x"'),
         ("mapfile into the list", MAC, 'mapfile -t CSA_CORE_APPS < "$x"'),
         ("readarray into the list", MAC, 'readarray -t "CSA_DEV_TOOLS" < "$x"'),
     ]:
@@ -570,6 +579,8 @@ def self_test(verbose: bool) -> bool:
          mac + "\n# Slack, zoom.us, google-chrome and awscli are in the lists\n", None)
     case("words that merely contain a value are not reported", MAC,
          mac + '\nf() {\n  echo "Slackware slack.com zoom.usx 1Passwords awscli2"\n}\n', None)
+    case("a call with the list's values as named arguments is not reported", WIN,
+         win + "\nfunction F {\n    Install-WingetPackage -Label $app.Label -Id $app.Id\n}\n", None)
     case("a PowerShell comment naming the apps is not reported", WIN,
          win + "\n    # Install-WingetPackage \"Slack\" \"SlackTechnologies.Slack\"\n", None)
     case("unrelated prose using a value as a word ('zoom in') IS reported, as documented", MAC,
@@ -602,9 +613,9 @@ def main(argv: list[str]) -> int:
             print(f"  {f}")
         print(f"\n{len(found)} app-list problem(s){where}.")
         return 1
+    exceptions = "" if rev else (f" ({len(ALLOWED) + len(ALLOWED_INSTALLS)} exceptions, each there exactly once)")
     print(f"app lists{where}: {len(LISTS)} lists, each declared once and never changed, read by "
-          f"every consumer, installed only from the list, and named nowhere else "
-          f"({len(ALLOWED) + len(ALLOWED_INSTALLS)} exceptions, each there exactly once).")
+          f"every consumer, installed only from the list, and named nowhere else{exceptions}.")
     return 0
 
 
