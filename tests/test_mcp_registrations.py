@@ -5010,7 +5010,8 @@ def wiring_preview_rows_under_internal_mcp_servers():
 @case
 def wiring_repair_uses_the_previewed_plan():
     """main() runs preflight and setup_csa_internal_tools in its own shell; the repair comes
-    straight after the setup loop, with only reporting after it, and `apply --approved` gets the very file the preview's `plan --out` wrote,
+    straight after the setup loop, with only reporting after it, and `apply --approved` gets the very
+    file the preview's `plan --out` wrote,
     then `verify` runs. ok, info and warn lines become success, info and warn."""
     for name in MAC_ENTRY:
         text = sh_text(name)

@@ -136,6 +136,12 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
     }
 
+    It 'does not end the run when a data folder is on a drive that is not there' {
+        $env:APPDATA = 'Q:\Roaming'; $env:LOCALAPPDATA = 'Q:\Local'
+        $ErrorActionPreference = 'Stop'
+        { Show-ClaudeDesktopFirstRun } | Should -Not -Throw
+    }
+
     It 'says nothing when Desktop is not installed' {
         Show-ClaudeDesktopFirstRun
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
@@ -156,7 +162,7 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
 
 Describe 'windows-ai-tools.ps1: the real to-do list' {
     BeforeAll {
-        foreach ($text in (Get-FunctionClosure -Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1" -Roots @('Add-CsaInternalTodo', 'Add-CsaTodo', 'Show-CsaTodoList'))) {
+        foreach ($text in (Get-FunctionClosure -Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1" -Roots @('Add-CsaInternalTodo', 'Add-CsaTodo', 'Show-CsaTodoList', 'Show-Summary'))) {
             . ([scriptblock]::Create($text))
         }
         $CsaLog = $null
@@ -167,6 +173,7 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
 
     BeforeEach {
         $env:CSA_TODO_FILE = Join-Path $TestDrive 'todo.tsv'
+        $script:CsaTodoLost = $false
         $script:Shown = @()
         Mock Write-Host { $script:Shown += "$Object" }
         Mock Write-Warn {}
@@ -180,10 +187,35 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
         Should -Invoke Write-Warn -Times 0 -Exactly
     }
 
-    It 'throws away no item that could not be written to the list' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1").Path, [ref]$null, [ref]$null)
-        $lost = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq '$null' -and "$($args[0].Right)" -match '^Add-CsaTodo ' }, $true)
-        @($lost | ForEach-Object { "$_" }) | Should -BeNullOrEmpty
+    It 'prints each of the summary''s own steps when the list cannot be written' {
+        $env:CSA_TODO_FILE = Join-Path $TestDrive 'no-such-folder/todo.tsv'
+        Mock Has-Command { $Name -eq 'gh' }
+        Mock Get-ToolVersion { '1' }
+        Mock Find-UsablePython {}
+        Mock Test-ChatGptDesktop { $false }
+        Mock Test-GeminiDesktop { $false }
+        Mock Test-CopilotDesktop { $false }
+        Mock Invoke-NativeQuiet { 1 }
+        Mock Invoke-NativeOutput {}
+        Mock Write-Success {}
+        Mock Write-Info {}
+        Show-Summary
+        Should -Invoke Write-Warn -Times 3 -Exactly
+        foreach ($step in 'gh auth login', 'git config --global user.name', 'Integrate with 1Password CLI') {
+            Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -like "*$step*" }
+        }
+    }
+
+    It 'does not say nothing is left to do after an item was lost' {
+        $ledger = $env:CSA_TODO_FILE
+        $null = New-Item -ItemType File -Path $ledger -Force
+        Mock Write-Success {}
+        $env:CSA_TODO_FILE = Join-Path $TestDrive 'no-such-folder/todo.tsv'
+        Add-CsaInternalTodo 5 'Finish setting up csa-two'
+        $env:CSA_TODO_FILE = $ledger
+        Show-CsaTodoList
+        Should -Invoke Write-Warn -Times 1 -Exactly
+        Should -Invoke Write-Success -Times 0 -Exactly
     }
 }
 

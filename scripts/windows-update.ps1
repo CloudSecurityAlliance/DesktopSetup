@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:00Z"
+$ScriptVersion = "2026-12-21T20:06Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -164,7 +164,7 @@ function Test-CsaDebugRequested {
     return $false
 }
 
-$SCRIPT_LABEL = 'windows-plugins.ps1'
+$SCRIPT_LABEL = 'windows-update.ps1'
 $CsaRawBase = 'https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts'
 $CsaDebug = Test-CsaDebugRequested
 # Normalise it into the environment, so a child process inherits the setting whichever way it
@@ -1007,9 +1007,10 @@ function Add-CsaInternalTodo {
 # (#184).
 function Show-ClaudeDesktopFirstRun {
     # Without these it can't be answered, and it is only a reminder: never end the run over it.
+    # Plain strings, because Join-Path throws when the drive in the path isn't there.
     if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
-    if (Test-Path (Join-Path $env:APPDATA 'Claude')) { return }
-    if (Test-Path (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude')) { return }
+    if (Test-Path "$env:APPDATA\Claude") { return }
+    if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
     $installed = Invoke-NativeOutput { winget list --id Anthropic.Claude --exact --accept-source-agreements }
     if (-not $installed -or -not ($installed | Select-String -SimpleMatch 'Anthropic.Claude')) { return }

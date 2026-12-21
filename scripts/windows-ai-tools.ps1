@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:00Z"
+$ScriptVersion = "2026-12-21T20:06Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2313,9 +2313,10 @@ function Add-CsaInternalTodo {
 # (#184).
 function Show-ClaudeDesktopFirstRun {
     # Without these it can't be answered, and it is only a reminder: never end the run over it.
+    # Plain strings, because Join-Path throws when the drive in the path isn't there.
     if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
-    if (Test-Path (Join-Path $env:APPDATA 'Claude')) { return }
-    if (Test-Path (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude')) { return }
+    if (Test-Path "$env:APPDATA\Claude") { return }
+    if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
     $installed = Invoke-NativeOutput { winget list --id Anthropic.Claude --exact --accept-source-agreements }
     if (-not $installed -or -not ($installed | Select-String -SimpleMatch 'Anthropic.Claude')) { return }
@@ -2571,6 +2572,7 @@ function Add-CsaTodo {
         try { $sw.WriteLine($line) } finally { $sw.Dispose() }
         return $true
     } catch {
+        $script:CsaTodoLost = $true   # so that an empty list isn't reported as nothing left to do
         # Never fail the run over the to-do list. A person who cannot be told what to do next is
         # worse off than one whose installer died, but only slightly - and the install itself
         # succeeding matters more.
@@ -2583,7 +2585,9 @@ function Add-CsaTodo {
 # an earlier run left in this window, because `irm ... | iex` leaves a script's functions and
 # environment behind. Exported, so the nested setup scripts append to the same file.
 function Open-CsaTodoLedger {
-    $env:CSA_TODO_FILE = Join-Path ([System.IO.Path]::GetTempPath()) ("csa-todo-{0}.tsv" -f [guid]::NewGuid().ToString('N'))
+    $script:CsaTodoLost = $false
+    # Combine, not Join-Path, which throws when the drive isn't there and would end the run.
+    $env:CSA_TODO_FILE = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-todo-$([guid]::NewGuid().ToString('N')).tsv")
 }
 
 # From the finally, so an aborted run leaves nothing for the next script in the window to add to.
@@ -2629,6 +2633,8 @@ function Show-CsaTodoList {
     Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
 
     if ($records.Count -eq 0) {
+        # An item that could not be written was printed as a warning instead.
+        if ($script:CsaTodoLost) { return }
         Write-Host ""
         Write-Success "Nothing left to do - everything is installed and signed in."
         Write-Host ""
