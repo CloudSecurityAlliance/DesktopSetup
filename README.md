@@ -68,7 +68,7 @@ does now.
 | Client | What a run does |
 |---|---|
 | Claude Code | sets `cleanupPeriodDays` to 90 in `~/.claude/settings.json` (or your `CLAUDE_CONFIG_DIR`) |
-| Gemini CLI | sets `general.sessionRetention.maxAge` to `90d` in `~/.gemini/settings.json` (or under your `GEMINI_CLI_HOME`), from version 0.68.0; an older one is left alone until it is updated |
+| Gemini CLI | sets `general.sessionRetention.maxAge` to `90d` in `~/.gemini/settings.json` (or under your `GEMINI_CLI_HOME`) |
 | Codex | nothing: it has no such setting, and isn't known to delete sessions by age |
 | Antigravity CLI | nothing: it has no such setting, and is reported to keep only its 500 newest conversations, so 90 days can't be promised |
 

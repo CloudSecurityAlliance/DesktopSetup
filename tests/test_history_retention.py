@@ -46,18 +46,7 @@ class Home:
         for name in commands:
             (self.bin / name).write_text("#!/bin/sh\n")
             (self.bin / name).chmod(0o755)
-        if "gemini" in commands:
-            self.gemini_version("0.68.0")
         (self.root / TOOL).write_text(tools[TOOL], encoding="utf-8")
-
-    def gemini_version(self, version: str | None) -> None:
-        """Gemini CLI's package.json where npm puts it beside the command, or none at all."""
-        package = self.bin / "node_modules" / "@google" / "gemini-cli" / "package.json"
-        if version is None:
-            package.unlink(missing_ok=True)
-            return
-        package.parent.mkdir(parents=True, exist_ok=True)
-        package.write_text(json.dumps({"name": "@google/gemini-cli", "version": version}))
 
     def __enter__(self):
         return self
@@ -195,6 +184,7 @@ def what_it_cannot_read_it_leaves(tools):
             expect(path.read_bytes() == raw, f"{raw!r} was changed")
     # Not a group of settings: a problem. A value of a kind Gemini CLI reads its own way: left alone.
     for rule, kind in ((1, "problem"), ([], "problem"), ({"enabled": "no"}, "note"), ({"maxCount": "9"}, "note"),
+                       ({"enabled": "no", "maxAge": "7d"}, "note"), ({"maxCount": "9", "maxAge": "7d"}, "note"),
                        ({"maxAge": "", "maxCount": 5}, "note"), ({"maxAge": 0, "maxCount": 1}, "note")):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule} if rule != 1 else 1})
@@ -205,19 +195,22 @@ def what_it_cannot_read_it_leaves(tools):
                    f"{rule}: {out}")
 
 
-def an_older_or_unknown_gemini_is_left(tools):
-    """Older Gemini CLIs had other defaults, where a period turns deletion on, so they are left alone."""
-    for version, says in (("0.30.0", "older than 0.68.0"), (None, "can't be found"), ("0.68.0", None)):
+def rules_without_a_period_are_left(tools):
+    """A rule that sets `enabled` or `maxCount` but no period means 30 days to Gemini CLI 0.35.0 and
+    later, and no deletion by age to older ones, so adding a period is left to the user. Rules that
+    set neither are safe to give one: older versions have deletion off by default."""
+    for rule, kind in (({"enabled": True}, "note"), ({"maxCount": 200}, "note"),
+                       ({"enabled": True, "maxCount": 200}, "note"), ({"minRetention": "2d"}, "done"), ({}, "done")):
         with Home(tools, ("gemini",)) as h:
-            h.gemini_version(version)
-            path = h.write(GEMINI, {"general": {"sessionRetention": {"enabled": True}}})
+            path = h.write(GEMINI, {"general": {"sessionRetention": rule}})
             before = path.read_bytes()
             _, out = h.tool("apply")
-            if says:
-                expect(out["Gemini CLI"][0] == "note" and says in out["Gemini CLI"][1] and path.read_bytes() == before,
-                       f"Gemini CLI {version}: {out}")
+            got = out["Gemini CLI"]
+            if kind == "note":
+                expect(got[0] == "note" and "0.35.0" in got[1] and path.read_bytes() == before, f"{rule}: {got}")
             else:
-                expect(out["Gemini CLI"][0] == "done", f"Gemini CLI {version}: {out}")
+                expect(got[0] == "done" and h.json(GEMINI)["general"]["sessionRetention"] == {**rule, "maxAge": "90d"},
+                       f"{rule}: {got}, {h.json(GEMINI)}")
 
 
 def one_bad_file_does_not_stop_the_other(tools):
@@ -395,11 +388,15 @@ def a_count_is_reported(tools):
     with Home(tools, ("gemini",)) as h:
         h.write(GEMINI, {"general": {"sessionRetention": {"maxCount": 2}}})
         _, out = h.tool("apply")
-        expect(out["Gemini CLI"][0] == "done" and "newest 2" in out["Gemini CLI"][1], f"setting the period hides the count: {out}")
+        expect(out["Gemini CLI"][0] == "note" and "newest 2" in out["Gemini CLI"][1], f"the note hides the count: {out}")
     with Home(tools, ("gemini",)) as h:
         h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "120d", "maxCount": 50}}})
         _, out = h.tool("apply")
         expect(out["Gemini CLI"][0] == "note" and "newest 50" in out["Gemini CLI"][1], f"{out}")
+    with Home(tools, ("gemini",)) as h:
+        h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "7d", "maxCount": 50}}})
+        _, out = h.tool("apply", "--raise", "gemini")
+        expect(out["Gemini CLI"][0] == "done" and "newest 50" in out["Gemini CLI"][1], f"raising it hides the count: {out}")
 
 
 def only_what_is_installed(tools):
@@ -463,7 +460,7 @@ def the_step_never_ends_the_run(tools):
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
-         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, an_older_or_unknown_gemini_is_left, what_an_organization_set_is_left,
+         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, rules_without_a_period_are_left, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -509,10 +506,9 @@ BREAKS = [
     (TOOL, 'os.link(temp, self.path)', 'os.replace(temp, self.path)'),
     (TOOL, '            if temp:\n                gone(temp)', '            if False:\n                gone(temp)'),
     (TOOL, '        if count is MISSING:\n', '        if True:\n'),
-    (TOOL, 'GEMINI_RULES = (0, 68, 0)', 'GEMINI_RULES = (0, 0, 0)'),
-    (TOOL, '    if version is None:\n', '    if False:\n'),
-    (TOOL, 'os.path.join(near, package), ', ''),
-    (TOOL, 'm = re.match(r"([0-9]+)\\.([0-9]+)\\.([0-9]+)"', 'm = re.match(r"([0-9]+)\\.([0-9]+)\\.([0-9]+)" if False else None and 0'),
+    (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if False:'),
+    (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if "maxAge" not in rule and "enabled" in rule:'),
+    (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if "maxAge" not in rule and count is not MISSING:'),
 ]
 
 

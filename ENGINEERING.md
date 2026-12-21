@@ -814,12 +814,15 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   doesn't. A period JavaScript reads as false (`0`, `""`) with a count deletes by count only, and
   adding a period would add a second way to delete, so that is left alone too, as is a value of a type
   Gemini CLI reads its own way (`"false"`, `"9"`).
-- **Only Gemini CLI 0.68.0 or later is changed.** Its version comes from its own `package.json`. Older
-  versions had other defaults (deletion off, or no period at all), where writing a period turns
-  deletion on, so they, and a version that can't be found, are left alone with a note.
-- **Only `maxAge` is written, never `enabled`.** Gemini CLI merges the user's group with its own
-  defaults, so `maxAge` alone is enough. Older versions had deletion off by default, and writing
-  `enabled: true` would turn it on there.
+- **Only `maxAge` is written, never `enabled`, and only where the rules set neither `enabled` nor
+  `maxCount`.** Gemini CLI merges the user's group with its own defaults, so `maxAge` alone is
+  enough. Gemini CLI 0.35.0 turned deletion on by default and gave it 30 days in the same change;
+  every version before that has it off, so there a period changes nothing. Rules that set `enabled`
+  or `maxCount` without a period are another matter: 30 days to 0.35.0 and later, no deletion by
+  age to older versions, which can share the same file (two Node versions under nvm, say). Adding
+  a period there would start deleting for the older one, so those are left with a note. The step
+  doesn't look at which version is installed: a command can lead to another package than the one
+  beside it.
 - **`system-defaults.json` may or may not count.** Gemini CLI skips it unless its owner and permissions,
   and its folders', pass a check of its own. Rather than copy that check, the step judges the person's
   settings with and without the file, and changes them only when both agree.
@@ -829,7 +832,8 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   list and links on both platforms, and a failed swap on Windows can lose the file itself. A copy of
   what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
   is put back and the copy removed; if putting it back fails too, the run says the file may be damaged
-  and names the copy. It is opened without waiting, and refused unless it is an ordinary file, so a
+  and names the copy. On Windows the output is read as UTF-8 for this one call, so a user folder
+  with letters outside ASCII is named as it is. It is opened without waiting, and refused unless it is an ordinary file, so a
   FIFO can't hold the run. A new file is written whole under another name and hard-linked into place,
   which never replaces one that appeared meanwhile.
 - **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.

@@ -27,7 +27,6 @@ import tempfile
 from decimal import Decimal
 
 DAYS = 90
-GEMINI_RULES = (0, 68, 0)     # the Gemini CLI whose rules gemini() follows; older ones had other defaults
 HOURS = {"h": 1, "d": 24, "w": 24 * 7, "m": 24 * 30}     # Gemini CLI's own units; m is a month
 
 
@@ -274,43 +273,10 @@ def gemini_system_files():
                       or os.path.join(os.path.dirname(settings), "system-defaults.json"))
 
 
-def gemini_version():
-    """The installed Gemini CLI's version, from its own package.json, or None when it can't be found."""
-    found = shutil.which("gemini")
-    if not found:
-        return None
-    real, near = os.path.realpath(found), os.path.dirname(found)
-    package = os.path.join("node_modules", "@google", "gemini-cli", "package.json")
-    places = [os.path.join(near, package), os.path.join(near, "..", "lib", package),       # npm: Windows, then POSIX
-              os.path.join(os.path.dirname(os.path.dirname(real)), "libexec", "lib", package)]  # Homebrew
-    up = os.path.dirname(real)
-    for _ in range(3):                                                       # the script inside the package
-        places.append(os.path.join(up, "package.json"))
-        up = os.path.dirname(up)
-    for place in places:
-        try:
-            with open(place, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("name") == "@google/gemini-cli":
-            m = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", str(data.get("version", "")))
-            return tuple(int(n) for n in m.groups()) if m else None
-    return None
-
-
 def gemini():
     path = os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"), ".gemini", "settings.json")
     if not (shutil.which("gemini") or os.path.exists(path)):
         return None
-    rules = ".".join(map(str, GEMINI_RULES))
-    version = gemini_version()
-    if version is None:
-        return "note", f"its version can't be found, so how it deletes conversations can't be judged here. Left alone", None
-    if version < GEMINI_RULES:
-        # Older versions had other defaults: deletion off, or no period, where writing one turns it on.
-        return "note", (f"is version {'.'.join(map(str, version))}, older than {rules}, whose rules this follows. "
-                        "Left alone: update it, then run this again"), None
     names = ("general", "sessionRetention", "maxAge")
     system, defaults = (Settings(p) for p in gemini_system_files())
     s = Settings(path)
@@ -353,9 +319,16 @@ def judge(s, rule, names):
         # A period would add a second way to delete, where only the count deletes now.
         return "note", f"deletes by count only, keeping the newest {count}. Left alone", None
     also = f"{ALSO} the newest {count}, which can delete sooner" if count is not MISSING else ""
+    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):
+        # Gemini CLI 0.35.0 turned deletion on by default and gave it 30 days, both at once. Before
+        # that, these rules delete nothing by age, and a period added here would start deleting for an
+        # older Gemini CLI that shares this file (#203).
+        return "note", (f"general.sessionRetention in {s.shown} sets rules without a period, which Gemini CLI "
+                        f"0.35.0 and later read as 30 days and older versions as none{also}. Left alone: add "
+                        f"\"maxAge\": \"{DAYS}d\" yourself if every Gemini CLI you use is 0.35.0 or later"), None
     if "maxAge" not in rule:
-        # maxAge alone: Gemini CLI merges it with its own defaults. `enabled` is never written, because
-        # in older versions deletion was off by default, and writing it would turn it on (#203).
+        # maxAge alone: Gemini CLI merges it with its own defaults. Every version before 0.35.0 has
+        # deletion off by default, so there it changes nothing; `enabled` is never written (#203).
         return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", (s, names, f"{DAYS}d")
     if hours(age) < DAYS * 24:
         return "short", f"set to delete conversations after {age}, in {s.shown}{also}", (s, names, f"{DAYS}d")

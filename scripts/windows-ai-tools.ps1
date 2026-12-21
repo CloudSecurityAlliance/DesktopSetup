@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T23:03Z"
+$ScriptVersion = "2026-12-21T23:35Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2894,7 +2894,15 @@ function Invoke-CsaHistoryTool {
     $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
     try {
         Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-        $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
+        # The tool writes UTF-8, and PowerShell would read it in the console's code page (cp437), which
+        # garbles any letter outside ASCII in a path it names, such as the copy a failed write leaves.
+        $encoding = [Console]::OutputEncoding
+        try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+        try {
+            $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
+        } finally {
+            try { [Console]::OutputEncoding = $encoding } catch { }
+        }
     } catch {
         return $null
     } finally {
