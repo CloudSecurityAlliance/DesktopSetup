@@ -368,7 +368,7 @@ MUTATIONS = (
     (every_setup_that_dies_is_named, "keep only the last failure",
      '"${stopped_setups:+$stopped_setups, }${name%-setup.sh}"', '"${name%-setup.sh}"'),
     (a_setup_that_dies_is_in_the_closing_list, "drop the item where no list is kept",
-     '  warn "$2"\n}\n', "  :\n}\n"),
+     '  warn "$2${3:+: $3}"\n}\n', "  :\n}\n"),
     (nothing_is_said_when_nothing_failed, "ask for Desktop to be opened every time",
      '  if [[ -d "$HOME/Library/Application Support/Claude" ]]; then\n    return 0\n  fi\n', ""),
     (a_desktop_never_opened_is_mentioned, "never look at Desktop",

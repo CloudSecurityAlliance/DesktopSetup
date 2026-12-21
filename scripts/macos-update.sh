@@ -16,11 +16,11 @@
 #
 # Usage:
 #   bash scripts/macos-update.sh
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)"
+#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T21:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -124,7 +124,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   CSA_DEBUG=1 bash -c "$(curl -fsSL .../macos-update.sh)"
+#   (s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s")
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -163,6 +163,7 @@ csa_redact() {
   # shellcheck disable=SC2086
   sed ${CSA_SED_UNBUF} -E \
     -e 's/'$'\033''\[[0-9;]*m//g' \
+    -e 's|(://[^/:@?#[:space:]]*:)[^/@?#[:space:]]+@|\1<redacted>@|g' \
     -e 's/(oauth_token|client_secret|refresh_token|access_token|private_key)("?[[:space:]]*[:=][[:space:]]*"?)[^[:space:],}"]+/\1\2<redacted>/gI' \
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
@@ -171,7 +172,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `bash -c "$(curl ...)"`, which passes no argument vector for a flag to arrive in.
+# `(s="$(curl ...)" && bash -c "$s")`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -229,8 +230,8 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    CSA_DEBUG=1 bash -c "$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)"\n' \
-      "$CSA_RAW_BASE" "$SCRIPT_LABEL"
+    printf '    (s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"%s)\n' \
+      "$CSA_RAW_BASE" "$SCRIPT_LABEL" "${CSA_RERUN_ARGS:-}"
   fi
 }
 
@@ -512,6 +513,46 @@ brew_outdated_plan() {
   fi
 }
 
+# ── CSA tools their setups will rebuild (#199) ──
+# KEEP IN SYNC with macos-ai-tools.sh (tools/check-duplication.py).
+
+# The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
+# `uv tool dir`) that its setup will rebuild, one "<tool>: <reason>" line each, for the
+# Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
+# and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
+# the private gate repo's setup scripts do the rebuilding, and these are their tests (#199).
+csa_tool_repairs() {
+  local dir setup tool reason
+  if ! has_command uv; then
+    return 0
+  fi
+  dir="$(uv tool dir 2>/dev/null)" || dir=""
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    return 0
+  fi
+  for setup in "${CSA_INTERNAL_SETUPS[@]}"; do
+    tool="$dir/${setup%-setup.sh}"
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
+      continue
+    fi
+    # In the setups' own order: the interpreter, a missing package, then a source other than PyPI.
+    if reason="$(venv_rebuild_reason "$tool")"; then
+      case "$reason" in
+        "it is Python "*) reason="${reason%%,*}" ;;
+        *Cellar*) reason="it is on a Homebrew Cellar path" ;;
+      esac
+    elif ! compgen -G "$tool/lib/python*/site-packages/*" >/dev/null; then
+      reason="its package is missing"
+    elif grep -qE '^requirements = .*(directory|url|git|specifier|path) *=' "$tool/uv-receipt.toml" 2>/dev/null; then
+      reason="it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+    else
+      continue
+    fi
+    printf '%s: %s\n' "${tool##*/}" "$reason"
+  done
+  return 0
+}
+
 preflight() {
   ensure_brew_in_path
 
@@ -522,6 +563,7 @@ preflight() {
   # Homebrew
   if has_command brew; then
     brew_outdated_plan
+    brew_access_plan
   else
     echo "  Homebrew: not installed (skipping)"
   fi
@@ -574,34 +616,92 @@ preflight() {
     install_plugins_preview
     echo "  CSA MCP server     : register $CSA_MCP_NAME if your GitHub account has CSA-Internal access"
     echo "                       sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
-    # DERIVED, for the reason the marketplace line is. This preview named none of the four
-    # internal servers while installing all four, so a person agreed to a list that omitted
-    # every one of them. Enumerated so the plan and the run cannot disagree.
-    echo "  Internal MCP servers install/upgrade ${#CSA_INTERNAL_SETUPS[@]} servers on Python ${CSA_PYTHON_PREFERRED} (standard build) if your GitHub account has CSA-Internal access"
-    echo "                       (installs uv's Python ${CSA_PYTHON_PREFERRED} standard build if it is missing)"
-    local setup_name
-    for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
-      echo "                       ${setup_name%-setup.sh}"
-    done
-    # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
-    # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
-    csa_registrations_preview
-    echo "                       each prints what it may do before it is used"
-    echo ""
-    # Windows's plan has named this file since the snapshot was added; macOS's did
-    # not, so a macOS user was never told a file was being written - while
-    # $SNAPSHOT_FILE is written here AND printed in the closing summary. Found by
-    # check-plan-covers-steps.py once it covered all six scripts rather than two.
-    echo "  Snapshot           : $SNAPSHOT_FILE"
-    echo ""
   fi
+  # Not only with Claude Code: these setups also serve Claude Desktop, Codex and Gemini.
+  # DERIVED, for the reason the marketplace line is. This preview named none of the four
+  # internal servers while installing all four, so a person agreed to a list that omitted
+  # every one of them. Enumerated so the plan and the run cannot disagree.
+  echo "  Internal MCP servers install/upgrade ${#CSA_INTERNAL_SETUPS[@]} servers on Python ${CSA_PYTHON_PREFERRED} (standard build) if your GitHub account has CSA-Internal access"
+  echo "                       (installs uv's Python ${CSA_PYTHON_PREFERRED} standard build if it is missing)"
+  local setup_name
+  for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
+    echo "                       ${setup_name%-setup.sh}"
+  done
+  # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
+  # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
+  local tool_repairs tool_fix
+  tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
+  while IFS= read -r tool_fix; do
+    if [[ -n "$tool_fix" ]]; then
+      echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
+    fi
+  done <<< "$tool_repairs"
+  # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
+  # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
+  csa_registrations_preview
+  echo "                       each prints what it may do before it is used"
+  echo ""
+  # Windows's plan has named this file since the snapshot was added; macOS's did
+  # not, so a macOS user was never told a file was being written - while
+  # $SNAPSHOT_FILE is written here AND printed in the closing summary. Found by
+  # check-plan-covers-steps.py once it covered all six scripts rather than two.
+  echo "  Snapshot           : $SNAPSHOT_FILE"
+  echo ""
 }
 
 # ── Update steps ────────────────────────────────────────────────────
 
+# A Homebrew set up from another account on this Mac belongs to that account, and every install from
+# this one fails (#82). Prints the plan's rows for that, and sets CSA_BREW_TAKEOVER, without which
+# repair_brew_access does nothing: so call it directly, not inside $(...). Only /opt/homebrew is ever
+# taken over, because nothing but Homebrew lives there. /usr/local, on an Intel Mac, also holds other
+# vendors' files. Set here too, so that one from the environment is never taken for the plan's.
+CSA_BREW_TAKEOVER=""
+brew_access_plan() {
+  local dir=/opt/homebrew repo owner part blocked=""
+  CSA_BREW_TAKEOVER=""
+  if ! has_command brew; then return 0; fi
+  repo="$(brew --repository 2>/dev/null)" || return 0
+  # The two folders `brew update` itself refuses to start without.
+  for part in "$repo" "$(brew --cellar 2>/dev/null)"; do
+    if [[ -z "$blocked" && -d "$part" && ! -w "$part" && ! -O "$part" ]]; then blocked="$part"; fi
+  done
+  if [[ -z "$blocked" ]]; then return 0; fi
+  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
+  owner="$(ls -ld "$blocked/" 2>/dev/null | awk '{print $3}')" || owner=""
+  owner="${owner:-another account}"
+  if [[ "$repo" != "$dir" || -L "$dir" ]]; then
+    echo "                      $blocked belongs to $owner and this account can't write to it, so installing will fail."
+    echo "                      This script leaves that alone: \`brew doctor\` says what to do"
+    return 0
+  fi
+  CSA_BREW_TAKEOVER="$owner"
+  echo "                      $blocked belongs to $owner and this account can't write to it, so this runs first:"
+  echo "                        sudo chown -Rx $(id -un) $dir"
+  echo "                      It asks for your Mac password. Anyone else who uses this Homebrew can then no longer install or update with it"
+}
+
+# Make Homebrew this account's, if the plan said so. Not a reason to stop when it can't be done: each
+# Homebrew step says for itself that it failed.
+repair_brew_access() {
+  local dir=/opt/homebrew ask=()
+  if [[ -z "$CSA_BREW_TAKEOVER" ]]; then return 0; fi
+  info "Making Homebrew writable for this account: sudo chown -Rx $(id -un) $dir"
+  if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
+  # -x: not into another disk mounted in there. ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
+  if sudo ${ask[@]+"${ask[@]}"} chown -Rx "$(id -un)" "$dir" \
+      && [[ -w "$dir" && ( ! -d "$dir/Cellar" || -w "$dir/Cellar" ) ]]; then
+    success "Homebrew is writable now"
+    return 0
+  fi
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -Rx $(id -un) $dir"
+  return 0
+}
+
 update_brew() {
   if ! has_command brew; then return 0; fi
 
+  repair_brew_access
   info "Updating Homebrew"
   brew update || warn "brew update failed; continuing"
 
@@ -1704,19 +1804,16 @@ sync_plugin_marketplaces() {
       | sed -n 's/.*GitHub (\([^)]*\)).*/\1/p')" || already_added=""
 
     local added=() failed=() failed_errs=()
-    local repo add_err
+    local repo
     for repo in "${CSA_MARKETPLACES[@]}"; do
       grep -qxF "$repo" <<< "$already_added" && continue
       gh api "repos/$repo" >/dev/null 2>&1 || continue
 
-      # Capture stderr (into add_err) so a real failure shows its reason;
-      # discard stdout. `2>&1 >/dev/null` inside $(...) redirects stderr to
-      # the captured stdout stream, then sends original stdout to /dev/null.
-      if add_err="$(claude plugin marketplace add "$repo" 2>&1 >/dev/null)"; then
+      if csa_marketplace_add "$repo"; then
         added+=("$repo")
       else
         failed+=("$repo")
-        failed_errs+=("${add_err:-<no stderr output>}")
+        failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
       fi
     done
 
@@ -2085,13 +2182,45 @@ setup_csa_internal_tools() {
   note_claude_desktop_first_run
 }
 
+# Add a plugin marketplace, and retry when a git rule left over from an SSH setup got in the way
+# (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
+# "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
+# the longest matching rule, so this address mapped to itself wins, for the one command. Only after
+# the plain way failed, and only when git really sends the address to GitHub over SSH: a rule for a
+# mirror, or an ssh host alias that might be one, is respected. The person's git config is never changed.
+# Leaves the reason for a failure in CSA_ADD_ERR, so call it directly, not inside $(...).
+csa_marketplace_add() {
+  local url="https://github.com/$1.git" to n="${GIT_CONFIG_COUNT:-0}"
+  # `2>&1 >/dev/null`: keep stderr, the reason, and discard stdout.
+  if CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
+  case "$to" in
+    git@github.com:*|git@ssh.github.com:*|ssh://git@github.com[:/]*|ssh://git@ssh.github.com[:/]*) ;;
+    *) return 1 ;;
+  esac
+  case "$n" in
+    *[!0-9]*) return 1 ;;
+  esac
+  n=$((10#$n))
+  CSA_ADD_ERR="$(env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
+    claude plugin marketplace add "$1" 2>&1 >/dev/null)" || return 1
+  # Updates outside this script get no second try, so say why they may fail.
+  if [[ -z "${CSA_SSH_RULE_SAID:-}" ]]; then
+    CSA_SSH_RULE_SAID=1
+    csa_internal_todo 43 "git is set to use SSH for GitHub's HTTPS addresses. That failed here and HTTPS worked, so plugin updates may fail too. If you no longer use SSH for GitHub, remove that setting; this shows it and the file it is in" "git config --show-origin --get-regexp insteadof"
+  fi
+  return 0
+}
+
 # Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
 # *-update). It must reach the person either way.
 csa_internal_todo() {
-  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - -; then
+  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - "${3:--}"; then
     return 0
   fi
-  warn "$2"
+  warn "$2${3:+: $3}"
 }
 
 # Claude Desktop creates its support folder the first time it opens, and every internal setup
@@ -2211,7 +2340,7 @@ install_plugins() {
   if has_command gh && gh auth status >/dev/null 2>&1; then gh_authed=1; fi
 
   local added=() failed=() failed_errs=()
-  local add_err inst_err
+  local inst_err
 
   # Track which marketplaces/plugins we've processed. Indexed arrays
   # + string-search rather than associative arrays to stay compatible
@@ -2252,12 +2381,12 @@ install_plugins() {
     fi
 
     # Register the marketplace.
-    if add_err="$(claude plugin marketplace add "$repo" 2>&1 >/dev/null)"; then
+    if csa_marketplace_add "$repo"; then
       added+=("$repo")
       market_usable+=("$market")
     else
       failed+=("marketplace $repo")
-      failed_errs+=("${add_err:-<no stderr output>}")
+      failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
     fi
   done < <(printf '%s\n%s\n' "$public_list" "$internal_list" | plugin_list_entries)
 

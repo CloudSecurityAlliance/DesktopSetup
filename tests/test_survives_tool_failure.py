@@ -144,6 +144,8 @@ warn() {{ echo "WARN: $*"; }}
 success() {{ echo "OK: $*"; }}
 CSA_MARKETPLACES=(CloudSecurityAlliance/csa-plugins)
 plugin_marketplace_repo() {{ echo "CloudSecurityAlliance/csa-plugins"; }}
+{extract(source, "csa_marketplace_add")}
+csa_internal_todo() {{ :; }}
 {extract(source, func)}
 {func}
 echo "SURVIVED"
@@ -194,6 +196,7 @@ def main() -> int:
                    + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
                      'success() { echo "OK: $*"; }\n'
                      'CSA_MARKETPLACES=(CloudSecurityAlliance/csa-plugins)\n'
+                   + extract(source, "csa_marketplace_add") + "\ncsa_internal_todo() { :; }\n"
                    + broken + "\nsetup_plugin_marketplaces\necho SURVIVED\n")
         h = tmp / "h.sh"
         h.write_text(harness, encoding="utf-8")

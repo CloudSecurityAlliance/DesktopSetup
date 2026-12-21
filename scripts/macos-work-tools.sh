@@ -22,11 +22,11 @@
 # The lists themselves are CSA_CORE_APPS and CSA_DEV_TOOLS below; this comment is a summary.
 #
 # Usage:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)"
+#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T21:03Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -55,7 +55,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   CSA_DEBUG=1 bash -c "$(curl -fsSL .../macos-update.sh)"
+#   (s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s")
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -94,6 +94,7 @@ csa_redact() {
   # shellcheck disable=SC2086
   sed ${CSA_SED_UNBUF} -E \
     -e 's/'$'\033''\[[0-9;]*m//g' \
+    -e 's|(://[^/:@?#[:space:]]*:)[^/@?#[:space:]]+@|\1<redacted>@|g' \
     -e 's/(oauth_token|client_secret|refresh_token|access_token|private_key)("?[[:space:]]*[:=][[:space:]]*"?)[^[:space:],}"]+/\1\2<redacted>/gI' \
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
@@ -102,7 +103,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `bash -c "$(curl ...)"`, which passes no argument vector for a flag to arrive in.
+# `(s="$(curl ...)" && bash -c "$s")`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -160,8 +161,8 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    CSA_DEBUG=1 bash -c "$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)"\n' \
-      "$CSA_RAW_BASE" "$SCRIPT_LABEL"
+    printf '    (s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"%s)\n' \
+      "$CSA_RAW_BASE" "$SCRIPT_LABEL" "${CSA_RERUN_ARGS:-}"
   fi
 }
 
@@ -454,6 +455,7 @@ preflight() {
 
   if has_command brew; then
     plan_line "Homebrew" "installed (update)"
+    brew_access_plan
   else
     plan_line "Homebrew" "install"
   fi
@@ -549,19 +551,71 @@ install_xcode_cli_tools() {
   success "Xcode Command Line Tools installed"
 }
 
+# A Homebrew set up from another account on this Mac belongs to that account, and every install from
+# this one fails (#82). Prints the plan's rows for that, and sets CSA_BREW_TAKEOVER, without which
+# repair_brew_access does nothing: so call it directly, not inside $(...). Only /opt/homebrew is ever
+# taken over, because nothing but Homebrew lives there. /usr/local, on an Intel Mac, also holds other
+# vendors' files. Set here too, so that one from the environment is never taken for the plan's.
+CSA_BREW_TAKEOVER=""
+brew_access_plan() {
+  local dir=/opt/homebrew repo owner part blocked=""
+  CSA_BREW_TAKEOVER=""
+  if ! has_command brew; then return 0; fi
+  repo="$(brew --repository 2>/dev/null)" || return 0
+  # The two folders `brew update` itself refuses to start without.
+  for part in "$repo" "$(brew --cellar 2>/dev/null)"; do
+    if [[ -z "$blocked" && -d "$part" && ! -w "$part" && ! -O "$part" ]]; then blocked="$part"; fi
+  done
+  if [[ -z "$blocked" ]]; then return 0; fi
+  # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
+  owner="$(ls -ld "$blocked/" 2>/dev/null | awk '{print $3}')" || owner=""
+  owner="${owner:-another account}"
+  if [[ "$repo" != "$dir" || -L "$dir" ]]; then
+    echo "                      $blocked belongs to $owner and this account can't write to it, so installing will fail."
+    echo "                      This script leaves that alone: \`brew doctor\` says what to do"
+    return 0
+  fi
+  CSA_BREW_TAKEOVER="$owner"
+  echo "                      $blocked belongs to $owner and this account can't write to it, so this runs first:"
+  echo "                        sudo chown -Rx $(id -un) $dir"
+  echo "                      It asks for your Mac password. Anyone else who uses this Homebrew can then no longer install or update with it"
+}
+
+# Make Homebrew this account's, if the plan said so. Not a reason to stop when it can't be done: each
+# Homebrew step says for itself that it failed.
+repair_brew_access() {
+  local dir=/opt/homebrew ask=()
+  if [[ -z "$CSA_BREW_TAKEOVER" ]]; then return 0; fi
+  info "Making Homebrew writable for this account: sudo chown -Rx $(id -un) $dir"
+  if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
+  # -x: not into another disk mounted in there. ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
+  if sudo ${ask[@]+"${ask[@]}"} chown -Rx "$(id -un)" "$dir" \
+      && [[ -w "$dir" && ( ! -d "$dir/Cellar" || -w "$dir/Cellar" ) ]]; then
+    success "Homebrew is writable now"
+    return 0
+  fi
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -Rx $(id -un) $dir"
+  return 0
+}
+
 install_homebrew() {
   if has_command brew; then
+    repair_brew_access
     info "Updating Homebrew"
     brew update || warn "brew update failed; continuing"
     return 0
   fi
 
+  # Downloaded first: bash -c "$(curl ...)" runs an empty program, and succeeds, when curl fails.
+  local installer
   info "Installing Homebrew"
+  installer="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    || abort "Homebrew's installer could not be downloaded."
   if [[ -n "${NONINTERACTIVE-}" ]]; then
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    NONINTERACTIVE=1 /bin/bash -c "$installer" \
       || abort "Homebrew installation failed."
   else
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+    /bin/bash -c "$installer" \
       || abort "Homebrew installation failed."
   fi
   ensure_brew_in_path
@@ -894,7 +948,7 @@ summary() {
   fi
   echo ""
   echo "  To install AI tools (Claude Code, Codex, Gemini):"
-  echo "    bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\""
+  echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\")"
   echo ""
 
   # PATH reload banner

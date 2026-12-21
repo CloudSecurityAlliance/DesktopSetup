@@ -4976,8 +4976,8 @@ def line_index(lines, text, what):
 
 @case
 def wiring_preview_rows_under_internal_mcp_servers():
-    """The audit's rows sit in the Internal MCP servers block: after the servers it installs (and
-    in -ai-tools after the tool rebuilds), with the plan's header, before `each prints ...`."""
+    """The audit's rows sit in the Internal MCP servers block: after the servers it installs and
+    the tools they rebuild, with the plan's header, before `each prints ...`."""
     repairs = "csa_tool_repairs() { printf '%s\\n' 'csa-zendesk: it is Python 3.10'; }\n"
     for name in MAC_ENTRY:
         block = internal_block(sh_text(name), name)
@@ -5002,8 +5002,8 @@ def wiring_preview_rows_under_internal_mcp_servers():
         expect(len(servers) == 4 and max(servers) < h0,
                f"{name}: the header does not follow the servers it audits: {lines}")
         rebuild = [i for i, ln in enumerate(lines) if "rebuild csa-zendesk" in ln]
-        if name == "macos-ai-tools.sh":
-            expect(rebuild and rebuild[0] < h0, f"{name}: the audit precedes the tool rebuilds")
+        expect(len(rebuild) == 1 and max(servers) < rebuild[0] < h0,
+               f"{name}: the tool rebuilds are not between the servers and the audit (#199): {lines}")
         expect("STUB-PLAN-LOG-ONLY" not in out + err, f"{name}: a log line reached the screen")
 
 
@@ -6029,14 +6029,14 @@ _AI, _UP, _PL = MAC_ENTRY
 WIRING_MUTATIONS = [
     ("wiring_preview_rows_under_internal_mcp_servers", "print the rows without the plan's indent",
      '      row) echo "                       $text" ;;', '      row) echo "$text" ;;', MAC_ENTRY),
-    ("wiring_preview_rows_under_internal_mcp_servers", "call the preview after the last row (-ai-tools)",
+    ("wiring_preview_rows_under_internal_mcp_servers", "call the preview after the last row (-ai-tools, -update)",
      '  csa_registrations_preview\n  echo "                       ' + EACH_PRINTS + '"',
-     '  echo "                       ' + EACH_PRINTS + '"\n  csa_registrations_preview', (_AI,)),
+     '  echo "                       ' + EACH_PRINTS + '"\n  csa_registrations_preview', (_AI, _UP)),
     ("wiring_preview_rows_under_internal_mcp_servers",
-     "call the preview after the last row (-update, -plugins)",
+     "call the preview after the last row (-plugins)",
      '    csa_registrations_preview\n    echo "                       ' + EACH_PRINTS + '"',
      '    echo "                       ' + EACH_PRINTS + '"\n    csa_registrations_preview',
-     (_UP, _PL)),
+     (_PL,)),
     ("wiring_repair_uses_the_previewed_plan", "drop the repair from setup_csa_internal_tools",
      "  # Behind the same gate and after every setup above: the plan's registration "
      "repairs.\n  repair_csa_registrations\n", "", MAC_ENTRY),

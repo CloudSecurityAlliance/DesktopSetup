@@ -22,11 +22,11 @@
 #
 # Usage:
 #   bash scripts/macos-plugins.sh
-#   bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)"
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:56Z"
+SCRIPT_VERSION="2026-12-21T20:57Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -131,7 +131,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   CSA_DEBUG=1 bash -c "$(curl -fsSL .../macos-update.sh)"
+#   (s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s")
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -170,6 +170,7 @@ csa_redact() {
   # shellcheck disable=SC2086
   sed ${CSA_SED_UNBUF} -E \
     -e 's/'$'\033''\[[0-9;]*m//g' \
+    -e 's|(://[^/:@?#[:space:]]*:)[^/@?#[:space:]]+@|\1<redacted>@|g' \
     -e 's/(oauth_token|client_secret|refresh_token|access_token|private_key)("?[[:space:]]*[:=][[:space:]]*"?)[^[:space:],}"]+/\1\2<redacted>/gI' \
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
@@ -178,7 +179,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `bash -c "$(curl ...)"`, which passes no argument vector for a flag to arrive in.
+# `(s="$(curl ...)" && bash -c "$s")`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -236,8 +237,8 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    CSA_DEBUG=1 bash -c "$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)"\n' \
-      "$CSA_RAW_BASE" "$SCRIPT_LABEL"
+    printf '    (s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"%s)\n' \
+      "$CSA_RAW_BASE" "$SCRIPT_LABEL" "${CSA_RERUN_ARGS:-}"
   fi
 }
 
@@ -406,7 +407,7 @@ install_plugins() {
   if has_command gh && gh auth status >/dev/null 2>&1; then gh_authed=1; fi
 
   local added=() failed=() failed_errs=()
-  local add_err inst_err
+  local inst_err
 
   local seen_markets=() market_usable=() seen_plugins=()
 
@@ -437,12 +438,12 @@ install_plugins() {
       gh api "repos/$repo" >/dev/null 2>&1 || continue
     fi
 
-    if add_err="$(claude plugin marketplace add "$repo" 2>&1 >/dev/null)"; then
+    if csa_marketplace_add "$repo"; then
       added+=("$repo")
       market_usable+=("$market")
     else
       failed+=("marketplace $repo")
-      failed_errs+=("${add_err:-<no stderr output>}")
+      failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
     fi
   done < <(printf '%s\n%s\n' "$public_list" "$internal_list" | plugin_list_entries)
 
@@ -500,16 +501,16 @@ sync_plugin_marketplaces() {
       | sed -n 's/.*GitHub (\([^)]*\)).*/\1/p')" || already_added=""
 
     local added=() failed=() failed_errs=()
-    local repo add_err
+    local repo
     for repo in "${CSA_MARKETPLACES[@]}"; do
       grep -qxF "$repo" <<< "$already_added" && continue
       gh api "repos/$repo" >/dev/null 2>&1 || continue
 
-      if add_err="$(claude plugin marketplace add "$repo" 2>&1 >/dev/null)"; then
+      if csa_marketplace_add "$repo"; then
         added+=("$repo")
       else
         failed+=("$repo")
-        failed_errs+=("${add_err:-<no stderr output>}")
+        failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
       fi
     done
 
@@ -875,13 +876,45 @@ setup_csa_internal_tools() {
   note_claude_desktop_first_run
 }
 
+# Add a plugin marketplace, and retry when a git rule left over from an SSH setup got in the way
+# (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
+# "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
+# the longest matching rule, so this address mapped to itself wins, for the one command. Only after
+# the plain way failed, and only when git really sends the address to GitHub over SSH: a rule for a
+# mirror, or an ssh host alias that might be one, is respected. The person's git config is never changed.
+# Leaves the reason for a failure in CSA_ADD_ERR, so call it directly, not inside $(...).
+csa_marketplace_add() {
+  local url="https://github.com/$1.git" to n="${GIT_CONFIG_COUNT:-0}"
+  # `2>&1 >/dev/null`: keep stderr, the reason, and discard stdout.
+  if CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
+  case "$to" in
+    git@github.com:*|git@ssh.github.com:*|ssh://git@github.com[:/]*|ssh://git@ssh.github.com[:/]*) ;;
+    *) return 1 ;;
+  esac
+  case "$n" in
+    *[!0-9]*) return 1 ;;
+  esac
+  n=$((10#$n))
+  CSA_ADD_ERR="$(env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
+    claude plugin marketplace add "$1" 2>&1 >/dev/null)" || return 1
+  # Updates outside this script get no second try, so say why they may fail.
+  if [[ -z "${CSA_SSH_RULE_SAID:-}" ]]; then
+    CSA_SSH_RULE_SAID=1
+    csa_internal_todo 43 "git is set to use SSH for GitHub's HTTPS addresses. That failed here and HTTPS worked, so plugin updates may fail too. If you no longer use SSH for GitHub, remove that setting; this shows it and the file it is in" "git config --show-origin --get-regexp insteadof"
+  fi
+  return 0
+}
+
 # Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
 # *-update). It must reach the person either way.
 csa_internal_todo() {
-  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - -; then
+  if declare -F csa_todo_add >/dev/null && csa_todo_add "$1" "$2" - "${3:--}"; then
     return 0
   fi
-  warn "$2"
+  warn "$2${3:+: $3}"
 }
 
 # Claude Desktop creates its support folder the first time it opens, and every internal setup
@@ -900,6 +933,130 @@ note_claude_desktop_first_run() {
     return 0
   fi
   csa_internal_todo 15 "Open Claude Desktop once and sign in, then run this script again to connect the CSA servers to it"
+}
+
+# ── CSA tools their setups will rebuild (#199) ──
+# KEEP IN SYNC with macos-ai-tools.sh (tools/check-duplication.py).
+
+# $1 pyvenv.cfg, $2 key. Prints the value - everything after the first "=", trimmed, inner
+# spaces kept, because a home path may contain one - or exits 1. `uv venv` writes version_info,
+# `python -m venv` writes version.
+venv_cfg_get() {
+  local line key val
+  if [[ ! -f "$1" ]]; then
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" != *=* ]]; then
+      continue
+    fi
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    if [[ "$key" == "$2" ]]; then
+      val="${line#*=}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      printf '%s\n' "$val"
+      return 0
+    fi
+  done < "$1"
+  return 1
+}
+
+# $1 a venv directory. Prints the ONE reason it must be rebuilt and exits 0; exits 1, silently,
+# when it is absent or sound. Sound: bin/python3 runs, is CSA_PYTHON_PREFERRED, is the standard
+# build, and was not recorded on a Homebrew Cellar path.
+#
+# A dangling bin/python3 - its interpreter deleted, so -L is true and -x false - is BROKEN, never
+# absent. The Cellar test reads the RECORDED path, never realpath: the first symlink hop out of
+# the venv, or pyvenv.cfg's home. Homebrew's opt/python@X.Y is stable across `brew upgrade` though
+# its realpath is in the Cellar; only a recorded path containing /Cellar/ is deleted by the next
+# upgrade.
+venv_rebuild_reason() {
+  local dir="${1%/}" got cur hop rec="" home="" n=0
+  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+    return 1
+  fi
+  if [[ ! -x "$dir/bin/python3" ]]; then
+    echo "its Python no longer exists"
+    return 0
+  fi
+  got="$("$dir/bin/python3" -I -c 'import sys, sysconfig; print("%d.%d" % sys.version_info[:2], 1 if sysconfig.get_config_var("Py_GIL_DISABLED") else 0)' 2>/dev/null)" || got=""
+  case "$got" in
+    [0-9]*.[0-9]*" "[01]) ;;
+    *)
+      echo "its Python does not run"
+      return 0
+      ;;
+  esac
+  if [[ "${got% *}" != "$CSA_PYTHON_PREFERRED" ]]; then
+    echo "it is Python ${got% *}, not ${CSA_PYTHON_PREFERRED}"
+    return 0
+  fi
+  if [[ "${got#* }" != "0" ]]; then
+    echo "it is the free-threaded build"
+    return 0
+  fi
+  cur="$dir/bin/python3"
+  while [[ -L "$cur" && $n -lt 16 ]]; do
+    hop="$(readlink "$cur")" || break
+    case "$hop" in
+      /*) ;;
+      *) hop="${cur%/*}/$hop" ;;
+    esac
+    case "$hop" in
+      "$dir"/*) cur="$hop" ;;
+      *)
+        rec="$hop"
+        break
+        ;;
+    esac
+    n=$((n + 1))
+  done
+  home="$(venv_cfg_get "$dir/pyvenv.cfg" home)" || home=""
+  if [[ "$rec" == */Cellar/* || "$home" == */Cellar/* ]]; then
+    echo "it is built on a Homebrew Cellar path, which the next brew upgrade deletes"
+    return 0
+  fi
+  return 1
+}
+
+# The tools the CSA_INTERNAL_SETUPS own (each setup's name without -setup.sh, under
+# `uv tool dir`) that its setup will rebuild, one "<tool>: <reason>" line each, for the
+# Internal MCP servers plan row (#179 item 6). Only those: the row says their setups rebuild them,
+# and a setup rebuilds nothing but its own tool, so another csa-* tool is not listed. Read-only:
+# the private gate repo's setup scripts do the rebuilding, and these are their tests (#199).
+csa_tool_repairs() {
+  local dir setup tool reason
+  if ! has_command uv; then
+    return 0
+  fi
+  dir="$(uv tool dir 2>/dev/null)" || dir=""
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    return 0
+  fi
+  for setup in "${CSA_INTERNAL_SETUPS[@]}"; do
+    tool="$dir/${setup%-setup.sh}"
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
+      continue
+    fi
+    # In the setups' own order: the interpreter, a missing package, then a source other than PyPI.
+    if reason="$(venv_rebuild_reason "$tool")"; then
+      case "$reason" in
+        "it is Python "*) reason="${reason%%,*}" ;;
+        *Cellar*) reason="it is on a Homebrew Cellar path" ;;
+      esac
+    elif ! compgen -G "$tool/lib/python*/site-packages/*" >/dev/null; then
+      reason="its package is missing"
+    elif grep -qE '^requirements = .*(directory|url|git|specifier|path) *=' "$tool/uv-receipt.toml" 2>/dev/null; then
+      reason="it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+    else
+      continue
+    fi
+    printf '%s: %s\n' "${tool##*/}" "$reason"
+  done
+  return 0
 }
 
 # ── Preflight ───────────────────────────────────────────────────────
@@ -923,6 +1080,15 @@ preflight() {
     for setup_name in "${CSA_INTERNAL_SETUPS[@]}"; do
       echo "                       ${setup_name%-setup.sh}"
     done
+    # Each CSA tool already installed on an interpreter that must be replaced, and why (#179 item
+    # 6) - the setup scripts above rebuild it on the CSA Python. Read-only, like the rest of the plan.
+    local tool_repairs tool_fix
+    tool_repairs="$(csa_tool_repairs)" || tool_repairs=""
+    while IFS= read -r tool_fix; do
+      if [[ -n "$tool_fix" ]]; then
+        echo "                       rebuild ${tool_fix%%: *} on Python ${CSA_PYTHON_PREFERRED} (standard build): ${tool_fix#*: }"
+      fi
+    done <<< "$tool_repairs"
     # Then every registration of those servers, and the dead ones it will re-point (#179, Plan 2).
     # Called directly: it sets CSA_REG_DIR, where the plan file waits for repair_csa_registrations.
     csa_registrations_preview

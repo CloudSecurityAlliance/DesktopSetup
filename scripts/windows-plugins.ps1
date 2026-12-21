@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:09Z"
+$ScriptVersion = "2026-12-21T21:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -164,6 +164,7 @@ function Test-CsaDebugRequested {
 }
 
 $SCRIPT_LABEL = 'windows-plugins.ps1'
+$CsaRerunSet = ''   # what the re-run command must set first
 $CsaRawBase = 'https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts'
 $CsaDebug = Test-CsaDebugRequested
 # Normalise it into the environment, so a child process inherits the setting whichever way it
@@ -173,6 +174,7 @@ $CsaLog = $null
 # Set by the last line of the run. Read by Write-CsaLogTail from a finally, which cannot
 # otherwise tell a completed run from an aborted one.
 $script:CsaCompleted = $false
+$script:CsaSshRuleSaid = $false   # Add-CsaMarketplace says it once a run
 if ($CsaDebug) {
     if ($env:CSA_LOG) {
         $CsaLog = $env:CSA_LOG
@@ -191,6 +193,7 @@ if ($CsaDebug) {
 # between key and colon otherwise breaks the match - and that is exactly how a credentials
 # file is written.
 $CsaSecretPatterns = @(
+    '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
     '(?<keep>"?temp_clone_token"?\s*[:=]\s*"?)[A-Za-z0-9]{16,}',
@@ -263,7 +266,7 @@ function Show-CsaDebugHint {
         # what they typed is asking them to give up. One line because pasting two at once
         # has been observed to close the console - see the README.
         Write-Host "  if anything above went wrong, re-run with logging on and send the log:" -ForegroundColor DarkGray
-        Write-Host "    `$env:CSA_DEBUG = '1'; irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
+        Write-Host "    `$env:CSA_DEBUG = '1'; ${CsaRerunSet}irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
     }
 }
 
@@ -735,7 +738,7 @@ function Install-Plugins {
             if ((Invoke-NativeQuiet { gh api "repos/$repo" }) -ne 0) { continue }
         }
 
-        $result = Invoke-NativeCapture { claude plugin marketplace add $repo }
+        $result = Add-CsaMarketplace $repo
         if ($result.ExitCode -eq 0) {
             $added += $repo
             $marketUsable[$market] = $true
@@ -824,7 +827,7 @@ function Setup-PluginMarketplaces {
 
         # Capture stderr so a real failure (e.g. schema-invalid manifest)
         # surfaces its reason instead of a generic "Failed to register".
-        $result = Invoke-NativeCapture { claude plugin marketplace add $repo }
+        $result = Add-CsaMarketplace $repo
         if ($result.ExitCode -eq 0) {
             $added += $repo
         } else {
@@ -878,6 +881,33 @@ function Register-CSAMcpServer {
 
 # ── Preflight ───────────────────────────────────────────────────────
 
+# The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
+# the setups' own test on Windows, read from the tool's folder: no importable package, a source other
+# than PyPI, or a Python other than the CSA one. Read-only.
+function Get-CsaToolRepairs {
+    if (-not (Has-Command uv)) { return }
+    $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
+    if (-not $root -or -not (Test-Path -LiteralPath $root -ErrorAction SilentlyContinue)) { return }
+    foreach ($setupName in $CSA_INTERNAL_SETUPS) {
+        $tool = $setupName -replace '-setup\.ps1$', ''
+        $dir = Join-Path $root $tool
+        $cfg = Join-Path $dir 'pyvenv.cfg'
+        # Not looked for first: a file that is missing or can't be read is an empty one, and is no
+        # reason to stop the plan or to skip what the other one says.
+        $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
+        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
+        $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
+        $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found.Success -and -not $packages) {
+            "${tool}: its package is missing"
+        } elseif ($receipt -match '(?m)^requirements = .*(directory|url|git|specifier|path)\s*=') {
+            "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
+        } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
+            "${tool}: it is Python $($found.Groups[1].Value)"
+        }
+    }
+}
+
 function Show-Preflight {
     Write-Host ""
     Write-Info "Plugin sync plan:"
@@ -893,6 +923,11 @@ function Show-Preflight {
     Write-Host "  Internal MCP servers install/upgrade $($CSA_INTERNAL_SETUPS.Count) servers if your GitHub account has CSA-Internal access"
     foreach ($setupName in $CSA_INTERNAL_SETUPS) {
         Write-Host "                       $($setupName -replace '-setup\.ps1$', '')"
+    }
+    # Each CSA tool the setups above will rebuild, and why (#199). Read-only, like the rest of the plan.
+    foreach ($repair in @(Get-CsaToolRepairs)) {
+        $tool, $why = $repair -split ': ', 2
+        Write-Host "                       rebuild $tool on Python ${CsaPythonPreferred}: $why"
     }
     Write-Host "                       each prints what it may do before it is used"
 
@@ -992,13 +1027,55 @@ function Invoke-CSAInternalSetup {
     Show-ClaudeDesktopFirstRun
 }
 
+# Add a plugin marketplace, and retry when a git rule left over from an SSH setup got in the way
+# (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
+# "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
+# the longest matching rule, so this address mapped to itself wins, for the one command. Only after
+# the plain way failed, and only when git really sends the address to GitHub over SSH: a rule for a
+# mirror, or an ssh host alias that might be one, is respected. The person's git config is never changed.
+function Add-CsaMarketplace {
+    param([string]$Repo)
+    $result = Invoke-NativeCapture { claude plugin marketplace add $Repo }
+    if ($result.ExitCode -eq 0) { return $result }
+
+    $url = "https://github.com/$Repo.git"
+    # Only True or False leaves the block: the debug log records what does, and a git address can
+    # hold a password.
+    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^(git@(ssh\.)?github\.com:|ssh://git@(ssh\.)?github\.com[:/])' }
+    if ("$overSsh" -ne 'True') { return $result }
+
+    $n = 0
+    if ($env:GIT_CONFIG_COUNT -and -not [int]::TryParse($env:GIT_CONFIG_COUNT, [ref]$n)) { return $result }
+    $names = 'GIT_CONFIG_COUNT', "GIT_CONFIG_KEY_$n", "GIT_CONFIG_VALUE_$n"
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        Set-Item "env:GIT_CONFIG_KEY_$n" "url.$url.insteadOf"
+        Set-Item "env:GIT_CONFIG_VALUE_$n" $url
+        $env:GIT_CONFIG_COUNT = "$($n + 1)"
+        $result = Invoke-NativeCapture { claude plugin marketplace add $Repo }
+    } finally {
+        # Put back, because `irm ... | iex` runs this in the person's own window.
+        foreach ($name in $names) {
+            if ($null -ne $saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+        }
+    }
+    # Updates outside this script get no second try, so say why they may fail.
+    if ($result.ExitCode -eq 0 -and -not $script:CsaSshRuleSaid) {
+        $script:CsaSshRuleSaid = $true
+        Add-CsaInternalTodo 43 "git is set to use SSH for GitHub's HTTPS addresses. That failed here and HTTPS worked, so plugin updates may fail too. If you no longer use SSH for GitHub, remove that setting; this shows it and the file it is in" 'git config --show-origin --get-regexp insteadof'
+    }
+    return $result
+}
+
 # Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
 # *-update). It must reach the person either way.
 function Add-CsaInternalTodo {
-    param([int]$Order, [string]$Title)
+    param([int]$Order, [string]$Title, [string]$Terminal = '-')
     if (Has-Command 'Add-CsaTodo') {
-        if (Add-CsaTodo $Order $Title '-' '-') { return }
+        if (Add-CsaTodo $Order $Title '-' $Terminal) { return }
     }
+    if ($Terminal -ne '-') { $Title = "${Title}: $Terminal" }
     Write-Warn $Title
 }
 

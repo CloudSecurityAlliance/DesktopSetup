@@ -158,6 +158,16 @@ check python3 tests/test_codex_migration.py
 step "the update plan says when its Homebrew list may be behind what brew update will see"
 check python3 tests/test_brew_outdated_plan.py
 
+step "a failed download is not a success, in every documented macOS command"
+check python3 tests/test_install_command.py
+check python3 tests/test_install_command.py --self-test
+
+step "a leftover SSH rule does not stop the marketplaces"
+check python3 tests/test_marketplace_https.py
+check python3 tests/test_marketplace_https.py --self-test
+check python3 tests/test_brew_access.py
+check python3 tests/test_brew_access.py --self-test
+
 step "a run that fails says so, in its exit status and in the closing list"
 check python3 tests/test_failures_are_reported.py
 check python3 tests/test_failures_are_reported.py --self-test

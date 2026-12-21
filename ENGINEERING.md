@@ -361,8 +361,10 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   - **Enforced on macOS for the interpreter the installer names** (`find_csa_python`, above),
     and for `~/.default_venv`, which is rebuilt off 3.14t (below). The CSA tools already on
     3.14t are rebuilt by the private gate repo's setup scripts; `csa_tool_repairs` lists them,
-    and why, in the plan's Internal MCP servers row - only the tools a `CSA_INTERNAL_SETUPS`
-    entry owns, because a setup rebuilds nothing else. Windows is #184.
+    and why, in the plan's Internal MCP servers row of all three scripts that run those setups - only
+    the tools a `CSA_INTERNAL_SETUPS` entry owns, because a setup rebuilds nothing else. On Windows
+    `Get-CsaToolRepairs` lists what the setups there rebuild: a tool on another Python version, with
+    its package missing, or not from PyPI. They do not look for 3.14t yet (#184).
 - **Node's floor is derived from the consumer that asks for most, never picked:** **22**, from
   Wrangler's `engines.node`. Enforced on both platforms.
 - **Node is pinned to the LTS line on both platforms**
@@ -788,6 +790,29 @@ window, so `windows-ai-tools.ps1` always makes its own list and removes it in it
 other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a list nobody shows.
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
+
+### A Homebrew that belongs to another account
+
+A second account on a Mac finds the first one's Homebrew, can't write to it, and every install fails
+([#82](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/82)). `brew_access_plan` names the
+owner and the exact `sudo chown` in the plan, and `repair_brew_access` runs it before the first
+`brew update`. **It takes Homebrew away from the other account**, so it is never run without its row in
+the plan, and only `/opt/homebrew` is ever taken: `/usr/local`, on Intel, also holds other vendors'
+files, so there the plan points to `brew doctor`. Tests:
+`tests/test_brew_access.py`.
+
+### Marketplaces and a leftover SSH rule
+
+Claude Code adds a marketplace over SSH, then falls back to HTTPS by itself. A machine once set up for
+SSH may still have the git rule `url."git@github.com:".insteadOf "https://github.com/"`, which turns the
+fallback back into SSH, so with no SSH key every marketplace fails
+([#152](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/152)). `csa_marketplace_add` /
+`Add-CsaMarketplace` try the plain way, and only if that fails *and* git sends the address to GitHub over SSH, try
+again with a longer rule that out-ranks it, passed in the environment of that one command. A retry that
+works is reported once, with where the setting is. **Keep it that way:** probing
+SSH instead can hang or prompt, another host's rule must not be bypassed, and the person's git config is
+theirs to change.
+Tests: `tests/test_marketplace_https.py` and `tests/MarketplaceHttps.Tests.ps1`.
 
 ### A run that fails says so
 
@@ -1326,11 +1351,11 @@ Every one carries `Cache-Control: no-cache`. Keep it.
 
 ```bash
 # macOS — work tools / AI tools / update everything / CSA layer only
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)"
-bash -c "$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" -- ORG/REPO
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO)
 ```
 
 ```powershell
@@ -1342,7 +1367,11 @@ irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/sc
 $env:CSA_REPO='ORG/REPO'; irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 ```
 
-The macOS `bash -c "$(...)"` form — **not** a pipe — is required to preserve interactive stdin.
+The macOS form downloads first and runs second. **Not a pipe:** the scripts ask questions, so stdin must
+stay the terminal. **Not `bash -c "$(curl ...)"`:** when the download fails that runs an empty program
+and exits 0 ([#222](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/222)).
+`tests/test_install_command.py` runs every documented command against a failing download. On Windows a
+failed `irm` already stops the line.
 
 ---
 
