@@ -3,7 +3,7 @@
 
 `url."git@github.com:".insteadOf "https://github.com/"` turns Claude Code's HTTPS fallback back into
 SSH. The real git runs here, on a config made for the test, so what is proved is git's own answer to
-"where does this address go", not a copy of its rules. claude and ssh are stand-ins.
+"where does this address go", not a copy of its rules. claude is a stand-in.
 
 `--self-test` (ADR-005) runs the same cases against scripts broken on purpose, the plain
 `claude plugin marketplace add` of 710fcf9 among them.
@@ -46,21 +46,34 @@ def _posix_bash() -> str:
 BASH = _posix_bash()
 
 
-# Fails, as Claude Code does, unless git would really use HTTPS.
+# Works when git would use HTTPS, or a mirror, or SSH if SSH works: as Claude Code does.
 CLAUDE = """#!/bin/sh
 to="$(git ls-remote --get-url "https://github.com/$4.git")"
-echo "$* -> $to as $(git config user.name)"
-case "$to" in https://*) exit 0 ;; *) exit 1 ;; esac
+echo "$* -> $to as $(git config user.name)" >> "$CALLS"
+case "$to" in
+  https://github.com/*) exit 0 ;;
+  https://mirror*) [ "$MIRROR_WORKS" = 1 ] ;;
+  *) [ "$SSH_WORKS" = 1 ] ;;
+esac || { echo "$to: could not be cloned" >&2; exit 1; }
 """
-SSH = """#!/bin/sh
-echo "$*" >> "$SSH_LOG"
-[ "$SSH_WORKS" = 1 ] || exit 255
-printf '003f%s HEAD\\n0000' 0123456789012345678901234567890123456789 | sed 's/^003f/0032/'
-"""
-SSH_RULE = '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n'
-ORG_RULE = ('[url "git@github.com:CloudSecurityAlliance-Internal/"]\n'
-            "\tinsteadOf = https://github.com/CloudSecurityAlliance-Internal/\n")
-OTHER_RULE = '[url "git@example.com:"]\n\tinsteadOf = https://example.com/\n'
+
+
+def rule(base: str, instead_of: str) -> str:
+    return f'[url "{base}"]\n\tinsteadOf = {instead_of}\n'
+
+
+ORG = "https://github.com/CloudSecurityAlliance-Internal/"
+SSH_RULES = {
+    "git@": rule("git@github.com:", "https://github.com/"),
+    "ssh://": rule("ssh://git@github.com/", "https://github.com/"),
+    "a host alias": rule("work-github:", "https://github.com/"),
+    "one organisation": rule("git@github.com:CloudSecurityAlliance-Internal/", ORG),
+    "a mirror, but SSH for one organisation":
+        rule("https://mirror.example/", "https://github.com/")
+        + rule("git@github.com:CloudSecurityAlliance-Internal/", ORG),
+}
+MIRROR = rule("https://mirror.example/", "https://github.com/")
+LOCAL = rule("/srv/mirror/", "https://github.com/")
 
 
 class Failed(Exception):
@@ -79,91 +92,99 @@ def function(text: str, name: str) -> str:
     return match.group(0)
 
 
-def run(text: str, call: str, config: str, ssh_works: bool = False, env: dict | None = None):
-    """(exit status, output, the ssh stand-in's calls, the git config afterwards)"""
+def run(text: str, config: str, call: str = f'csa_marketplace_add {REPO} || echo "GAVE UP: $CSA_ADD_ERR"',
+        env: dict | None = None):
+    """(exit status, output, the claude stand-in's calls). The person's git config must not change."""
     with tempfile.TemporaryDirectory(prefix="csa-https-") as t:
         root = pathlib.Path(t).resolve()
         (root / "bin").mkdir()
-        for name, body in (("claude", CLAUDE), ("ssh", SSH)):
-            (root / "bin" / name).write_text(body, encoding="utf-8")
-            (root / "bin" / name).chmod(0o755)
+        (root / "bin/claude").write_text(CLAUDE, encoding="utf-8")
+        (root / "bin/claude").chmod(0o755)
         (root / "gitconfig").write_text(config, encoding="utf-8")
+        (root / "calls").touch()
         script = "\n".join([
             "set -euo pipefail", "warn() { printf 'WARN %s\\n' \"$*\"; }",
-            'has_command() { command -v "$1" >/dev/null 2>&1; }',
-            function(text, "csa_marketplace_add"), function(text, "note_github_over_ssh"),
-            function(text, "csa_internal_todo"), call, "echo AFTER"])
+            function(text, "csa_marketplace_add"), function(text, "csa_internal_todo"), call, "echo AFTER"])
         full = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CSA_"))}
         full.update({"PATH": f"{root}/bin{os.pathsep}{os.environ['PATH']}", "HOME": str(root),
                      "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
-                     "SSH_LOG": str(root / "ssh.log"), "SSH_WORKS": "1" if ssh_works else "0"})
+                     "CALLS": str(root / "calls")})
         full.update(env or {})
         r = subprocess.run([BASH, "-c", script], env=full, cwd=root, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-        log = root / "ssh.log"
-        return (r.returncode, r.stdout.decode(), log.read_text() if log.exists() else "",
-                (root / "gitconfig").read_text(encoding="utf-8"))
+        expect((root / "gitconfig").read_text(encoding="utf-8") == config, "the person's git config was changed")
+        return r.returncode, r.stdout.decode(), (root / "calls").read_text().splitlines()
 
 
-def the_rule_does_not_reach_the_marketplace(texts: dict) -> None:
+def an_ssh_rule_does_not_stop_the_marketplace(texts: dict) -> None:
     for name, text in texts.items():
-        for config in (SSH_RULE, ORG_RULE, SSH_RULE + ORG_RULE, ""):
-            rc, out, _, after = run(text, f"csa_marketplace_add {REPO}", config)
-            expect(rc == 0 and f"plugin marketplace add {REPO} -> https://github.com/{REPO}.git" in out,
-                   f"{name}: exit {rc}: {out}")
-            expect(after == config, f"{name}: the person's git config was changed")
+        for what, config in SSH_RULES.items():
+            rc, out, calls = run(text, config)
+            expect(rc == 0 and "GAVE UP" not in out and len(calls) == 2
+                   and f"-> https://github.com/{REPO}.git" in calls[1], f"{name}: {what}: {rc} {out} {calls}")
+            expect(out.count("WARN") == 1 and "git config --show-origin --get-regexp insteadof" in out,
+                   f"{name}: {what}: not explained once: {out}")
+
+
+def it_is_said_once_a_run(texts: dict) -> None:
+    for name, text in texts.items():
+        call = "\n".join(f"csa_marketplace_add CloudSecurityAlliance/{r}" for r in ("one", "two", "three"))
+        rc, out, calls = run(text, SSH_RULES["git@"], call)
+        expect(rc == 0 and out.count("WARN") == 1 and len(calls) == 6, f"{name}: {rc} {out} {calls}")
+
+
+def what_works_is_left_alone(texts: dict) -> None:
+    for name, text in texts.items():
+        for what, config, env in (("no rule", "", {}), ("a mirror", MIRROR, {"MIRROR_WORKS": "1"}),
+                                  ("SSH that works", SSH_RULES["git@"], {"SSH_WORKS": "1"})):
+            rc, out, calls = run(text, config, env=env)
+            expect(rc == 0 and out == "AFTER\n" and len(calls) == 1, f"{name}: {what}: {rc} {out} {calls}")
+
+
+def a_broken_mirror_is_not_bypassed(texts: dict) -> None:
+    for name, text in texts.items():
+        for config in (MIRROR, LOCAL):
+            rc, out, calls = run(text, config)
+            expect(rc == 0 and "GAVE UP: " in out and "could not be cloned" in out and len(calls) == 1
+                   and "WARN" not in out, f"{name}: {rc} {out} {calls}")
 
 
 def settings_already_in_the_environment_are_kept(texts: dict) -> None:
-    env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "Kept"}
     for name, text in texts.items():
-        rc, out, _, _ = run(text, f"csa_marketplace_add {REPO}", SSH_RULE, env=env)
-        expect(rc == 0 and f"-> https://github.com/{REPO}.git as Kept" in out, f"{name}: exit {rc}: {out}")
+        for count in ("1", "01", "08"):
+            env = {"GIT_CONFIG_COUNT": count}
+            for k in range(int(count)):
+                env.update({f"GIT_CONFIG_KEY_{k}": "user.name", f"GIT_CONFIG_VALUE_{k}": "Kept"})
+            rc, out, calls = run(text, SSH_RULES["git@"], env=env)
+            expect(rc == 0 and "GAVE UP" not in out and out.endswith("AFTER\n") and len(calls) == 2
+                   and calls[1].endswith(f"-> https://github.com/{REPO}.git as Kept"),
+                   f"{name}: count {count}: {rc} {out} {calls}")
 
 
 def the_installers_use_it(texts: dict) -> None:
     for name, text in texts.items():
         code = "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith("#"))
-        expect(code.count("claude plugin marketplace add") == 1, f"{name}: adds one some other way")
-        expect(code.count('csa_marketplace_add "$repo"') == 2, f"{name}: not used at both places")
-        expect(len(re.findall(r"^  note_github_over_ssh$", code, re.M)) == 1, f"{name}: never says so")
+        expect(code.count("claude plugin marketplace add") == 2, f"{name}: adds one some other way")
+        expect(len(re.findall(r'^ +if csa_marketplace_add "\$repo"; then$', code, re.M)) == 2,
+               f"{name}: not used at both places, or used where its reason is lost")
 
 
-def a_rule_that_breaks_is_explained(texts: dict) -> None:
-    for name, text in texts.items():
-        rc, out, ssh, after = run(text, "note_github_over_ssh", OTHER_RULE + SSH_RULE)
-        expect(rc == 0 and "AFTER" in out and out.count("WARN") == 1, f"{name}: exit {rc}: {out}")
-        expect("BatchMode=yes" in ssh, f"{name}: ssh could stop to ask something: {ssh}")
-        expect(after == OTHER_RULE + SSH_RULE, f"{name}: the person's git config was changed")
-        command = re.search(r": (git config --global --unset-all .*)$", out, re.M)
-        expect(command is not None, f"{name}: gives no command: {out}")
-        # The command it prints is run, and must remove that rule and leave the other.
-        rc, out, _, after = run(text, command.group(1), OTHER_RULE + SSH_RULE)
-        expect(rc == 0 and "github.com" not in after and "insteadOf = https://example.com/" in after,
-               f"{name}: the command it prints: exit {rc}: {out} {after}")
-
-
-def a_rule_that_works_is_left_alone(texts: dict) -> None:
-    for name, text in texts.items():
-        for config, works in ((SSH_RULE, True), ("", False), (OTHER_RULE, False)):
-            rc, out, _, _ = run(text, "note_github_over_ssh", config, ssh_works=works)
-            expect(rc == 0 and out == "AFTER\n", f"{name}: {config!r}: exit {rc}: {out}")
-
-
-CASES = (the_rule_does_not_reach_the_marketplace, settings_already_in_the_environment_are_kept,
-         the_installers_use_it, a_rule_that_breaks_is_explained, a_rule_that_works_is_left_alone)
+CASES = (an_ssh_rule_does_not_stop_the_marketplace, it_is_said_once_a_run, what_works_is_left_alone,
+         a_broken_mirror_is_not_bypassed, settings_already_in_the_environment_are_kept,
+         the_installers_use_it)
 MUTATIONS = (
-    (the_rule_does_not_reach_the_marketplace, "the plain add of 710fcf9",
-     re.compile(r'  env "GIT_CONFIG_COUNT.*?\\\n    claude'), "  claude"),
+    (an_ssh_rule_does_not_stop_the_marketplace, "the plain add of 710fcf9",
+     re.compile(r'\$\(env "GIT_CONFIG_COUNT.*?\\\n    claude'), "$(claude"),
+    (an_ssh_rule_does_not_stop_the_marketplace, "do not know an ssh host alias", "    *:*) ;;", "    git@*) ;;"),
+    (it_is_said_once_a_run, "say it for every marketplace", "    CSA_SSH_RULE_SAID=1\n", ""),
+    (what_works_is_left_alone, "do not try the plain way first",
+     re.compile(r'  if CSA_ADD_ERR="\$\(claude.*?\n  fi\n', re.S), ""),
+    (a_broken_mirror_is_not_bypassed, "go around a mirror", "    *://*|/*|.*) return 1 ;;\n", ""),
     (settings_already_in_the_environment_are_kept, "forget settings already in the environment",
      'n="${GIT_CONFIG_COUNT:-0}"', "n=0"),
+    (settings_already_in_the_environment_are_kept, "read 08 as octal", "n=$((10#$n))", "n=$((n))"),
     (the_installers_use_it, "add one the plain way",
      'csa_marketplace_add "$repo"', 'claude plugin marketplace add "$repo"'),
-    (a_rule_that_breaks_is_explained, "let ssh ask questions", " -o BatchMode=yes", ""),
-    (a_rule_that_breaks_is_explained, "remove the first rule found, whichever it is",
-     "index(url, $2) == 1", "1"),
-    (a_rule_that_works_is_left_alone, "say it even when SSH works",
-     'git ls-remote "$url" HEAD >/dev/null 2>&1 </dev/null; then', "false; then"),
 )
 
 

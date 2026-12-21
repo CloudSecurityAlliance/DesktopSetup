@@ -55,30 +55,49 @@ esac
 """
 
 
-def commands() -> list[tuple[str, str]]:
+# After the command: its exit status is kept, and nothing of it may be left in the person's shell.
+SPILT = '\nrc=$?; [ -z "${s:-}" ] || echo "LEFT s BEHIND"; exit $rc'
+
+
+def commands() -> list[tuple[str, str, str, str]]:
+    """(where, command, the arguments and the CSA_DEBUG the script must get). What is expected comes
+    from which script it is and where it was found, never from the command itself."""
     found = []
+
+    def add(where: str, command: str, hint: bool = False) -> None:
+        args = "ORG/REPO" if "/clone-and-claude.sh" in command else ""
+        if "Training-" in command:           # the worked example
+            args = "CloudSecurityAlliance-Internal/Training-Documentation"
+        found.append((where, command, args, "1" if hint else ""))
+
     for path in [ROOT / "README.md", ROOT / "ENGINEERING.md", *sorted((ROOT / "scripts").glob("*.sh"))]:
+        before = ""   # the last heading, which is how the README's debug command is known
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if path.suffix == ".md" and line.startswith("## "):
+                before = line
             command = line.lstrip("# ").strip() if path.suffix == ".sh" else line.strip()
             if RAW in command and "curl" in command and "bash -c" in command:
                 if command.startswith("echo "):  # one the script prints: take what it would print
                     command = subprocess.run([BASH, "-c", command], capture_output=True,
                                              text=True).stdout.strip()
-                found.append((f"{path.name}:{number}", command))
+                add(f"{path.name}:{number}", command, hint="## Debug mode" in before)
         if path.suffix == ".sh":
             text = path.read_text(encoding="utf-8")
             hint = re.search(r"^csa_debug_hint\(\) \{\n.*?^\}\n", text, re.S | re.M)
             if hint:
                 script = (f'CSA_RAW_BASE=https://{RAW}HEAD/scripts\nSCRIPT_LABEL={path.name}\n'
-                          "info() { :; }\n" + hint.group(0) + "csa_debug_hint\n")
+                          "info() { :; }\n" + hint.group(0))
+                slug = re.search(r'^REPO_SLUG=.*?^fi\n', text, re.S | re.M)
+                script += (slug.group(0) if slug else "") + "csa_debug_hint\n"
                 env = {k: v for k, v in os.environ.items() if not k.startswith("CSA_LOG")}
-                out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=env).stdout
+                out = subprocess.run([BASH, "-c", script, "bash", "ORG/REPO"], capture_output=True,
+                                     text=True, env=env).stdout
                 lines = [ln.strip() for ln in out.splitlines() if "curl" in ln]
-                found.append((f"{path.name} hint", lines[0] if len(lines) == 1 else f"echo bad hint: {lines}"))
+                add(f"{path.name} hint", lines[0] if len(lines) == 1 else f"echo bad hint: {lines}", hint=True)
     return found
 
 
-def problems(command: str) -> list[str]:
+def problems(command: str, args: str, debug: str, shell: str = BASH) -> list[str]:
     bad = []
     with tempfile.TemporaryDirectory(prefix="csa-command-") as t:
         fake = pathlib.Path(t) / "curl"
@@ -88,7 +107,7 @@ def problems(command: str) -> list[str]:
         def go(mode: str) -> tuple[int, str]:
             env = {**os.environ, "CURL_MODE": mode, "PATH": f"{t}{os.pathsep}{os.environ['PATH']}"}
             env.pop("CSA_DEBUG", None)
-            r = subprocess.run([BASH, "-c", command], input="yes\n", capture_output=True, text=True,
+            r = subprocess.run([shell, "-c", command + SPILT], input="yes\n", capture_output=True, text=True,
                                env=env, timeout=30)
             return r.returncode, r.stdout + r.stderr
 
@@ -99,18 +118,16 @@ def problems(command: str) -> list[str]:
             if "RAN" in out:
                 bad.append(f"runs something when the download {mode}")
         rc, out = go("ok")
-        args = "ORG/REPO" if "ORG/REPO" in command else ""
-        args = "CloudSecurityAlliance-Internal/Training-Documentation" if "Training-" in command else args
-        want = f"RAN args={args} debug={'1' if 'CSA_DEBUG=1' in command else ''}\nANSWER yes\n"
-        if rc != 0 or not re.sub(r"args=CloudSecurityAlliance-Internal/\S+", f"args={args}", out) == want:
-            bad.append(f"a good download gave exit {rc}: {out!r}")
+        want = f"RAN args={args} debug={debug}\nANSWER yes\n"
+        if rc != 0 or out != want:
+            bad.append(f"a good download gave exit {rc}: {out!r}, not {want!r}")
     return bad
 
 
 def main() -> int:
     if "--self-test" in sys.argv:
         old = f'bash -c "$(curl -fsSL https://{RAW}HEAD/scripts/macos-ai-tools.sh)"'
-        found = problems(old)
+        found = problems(old, "", "")
         want = {"exits 0 when the download fails", "runs something when the download partial"}
         ok = want <= set(found)
         print(f"  {'ok  ' if ok else 'FAIL'}  the old command: {found}")
@@ -121,8 +138,17 @@ def main() -> int:
     if len(all_commands) < 28:
         print(f"  FAIL  found only {len(all_commands)} commands")
         failed += 1
-    for where, command in all_commands:
-        bad = problems(command)
+    if sum(where.startswith("README") and debug == "1" for where, _, _, debug in all_commands) != 1:
+        print("  FAIL  the README's debug command was not found")
+        failed += 1
+    zsh = shutil.which("zsh")                # what a Mac's Terminal runs
+    if sys.platform == "darwin" and not zsh:
+        print("  FAIL  no zsh on a Mac")
+        failed += 1
+    for where, command, args, debug in all_commands:
+        bad = problems(command, args, debug)
+        if zsh:
+            bad += [f"zsh: {b}" for b in problems(command, args, debug, zsh)]
         failed += bool(bad)
         print(f"  {'FAIL' if bad else 'ok  '}  {where}" + (f": {'; '.join(bad)}" if bad else ""))
     print(f"\n{'FAILED: ' + str(failed) if failed else 'all ' + str(len(all_commands)) + ' command(s) passed'}")

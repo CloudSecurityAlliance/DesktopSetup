@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-11-14T06:16Z"
+$ScriptVersion = "2026-12-21T20:38Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -114,6 +114,7 @@ function Test-CsaDebugRequested {
 }
 
 $SCRIPT_LABEL = 'windows-work-tools.ps1'
+$CsaRerunSet = ''   # what the re-run command must set first
 $CsaRawBase = 'https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts'
 $CsaDebug = Test-CsaDebugRequested
 # Normalise it into the environment, so a child process inherits the setting whichever way it
@@ -213,7 +214,7 @@ function Show-CsaDebugHint {
         # what they typed is asking them to give up. One line because pasting two at once
         # has been observed to close the console - see the README.
         Write-Host "  if anything above went wrong, re-run with logging on and send the log:" -ForegroundColor DarkGray
-        Write-Host "    `$env:CSA_DEBUG = '1'; irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
+        Write-Host "    `$env:CSA_DEBUG = '1'; ${CsaRerunSet}irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
     }
 }
 

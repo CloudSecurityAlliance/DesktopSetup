@@ -22,11 +22,11 @@
 #
 # Usage:
 #   bash scripts/macos-plugins.sh
-#   s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s"
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:30Z"
+SCRIPT_VERSION="2026-12-21T20:38Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -131,7 +131,7 @@ CSA_RAW_BASE="https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSet
 # since the redirection below is process-wide - to a timestamped file, while still showing it
 # on screen. Off by default.
 #
-#   s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s"
+#   (s="$(curl -fsSL .../macos-update.sh)" && CSA_DEBUG=1 bash -c "$s")
 #
 # An environment variable rather than a --debug flag because the documented invocation is
 # `curl … | bash`, which gives the script no argument vector at all (NONINTERACTIVE already
@@ -178,7 +178,7 @@ csa_redact() {
 }
 
 # Accepts 1, true, yes or on, in any case. Not a --debug flag: the documented invocation is
-# `s="$(curl ...)" && bash -c "$s"`, which passes no argument vector for a flag to arrive in.
+# `(s="$(curl ...)" && bash -c "$s")`, which passes no argument vector for a flag to arrive in.
 csa_debug_requested() {
   case "$(printf '%s' "${CSA_DEBUG:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) return 0 ;;
@@ -236,8 +236,8 @@ csa_debug_hint() {
     # The exact command, not "the same command". Somebody reading this has just watched
     # something go wrong; asking them to reconstruct what they typed is asking them to give up.
     printf '  if anything above went wrong, re-run with logging on and send the log:\n'
-    printf '    s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"\n' \
-      "$CSA_RAW_BASE" "$SCRIPT_LABEL"
+    printf '    (s="$(curl -fsSL -H '"'"'Cache-Control: no-cache'"'"' %s/%s)" && CSA_DEBUG=1 bash -c "$s"%s)\n' \
+      "$CSA_RAW_BASE" "$SCRIPT_LABEL" "${CSA_RERUN_ARGS:-}"
   fi
 }
 
@@ -406,7 +406,7 @@ install_plugins() {
   if has_command gh && gh auth status >/dev/null 2>&1; then gh_authed=1; fi
 
   local added=() failed=() failed_errs=()
-  local add_err inst_err
+  local inst_err
 
   local seen_markets=() market_usable=() seen_plugins=()
 
@@ -437,12 +437,12 @@ install_plugins() {
       gh api "repos/$repo" >/dev/null 2>&1 || continue
     fi
 
-    if add_err="$(csa_marketplace_add "$repo" 2>&1 >/dev/null)"; then
+    if csa_marketplace_add "$repo"; then
       added+=("$repo")
       market_usable+=("$market")
     else
       failed+=("marketplace $repo")
-      failed_errs+=("${add_err:-<no stderr output>}")
+      failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
     fi
   done < <(printf '%s\n%s\n' "$public_list" "$internal_list" | plugin_list_entries)
 
@@ -500,16 +500,16 @@ sync_plugin_marketplaces() {
       | sed -n 's/.*GitHub (\([^)]*\)).*/\1/p')" || already_added=""
 
     local added=() failed=() failed_errs=()
-    local repo add_err
+    local repo
     for repo in "${CSA_MARKETPLACES[@]}"; do
       grep -qxF "$repo" <<< "$already_added" && continue
       gh api "repos/$repo" >/dev/null 2>&1 || continue
 
-      if add_err="$(csa_marketplace_add "$repo" 2>&1 >/dev/null)"; then
+      if csa_marketplace_add "$repo"; then
         added+=("$repo")
       else
         failed+=("$repo")
-        failed_errs+=("${add_err:-<no stderr output>}")
+        failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
       fi
     done
 
@@ -525,7 +525,6 @@ sync_plugin_marketplaces() {
       done
     fi
   fi
-  note_github_over_ssh
 }
 
 # Register the CSA MCP server (csa-mcp) with Claude Code if missing.
@@ -876,47 +875,38 @@ setup_csa_internal_tools() {
   note_claude_desktop_first_run
 }
 
-# Add a plugin marketplace, with its HTTPS address kept on HTTPS (#152). Claude Code tries SSH and
-# then HTTPS by itself. But a machine once set up for SSH may still have the git rule
-# url."git@github.com:".insteadOf "https://github.com/", which turns the HTTPS try back into SSH,
-# so with no SSH key every marketplace fails. git follows the longest matching rule, so this repo's
-# address mapped to itself wins, for this one command. The person's git config is not touched.
+# Add a plugin marketplace, and retry when a git rule left over from an SSH setup got in the way
+# (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
+# "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
+# the longest matching rule, so this address mapped to itself wins, for the one command. Only after
+# the plain way failed, and only when git really sends the address over SSH: a rule for a mirror is
+# left to work. The person's git config is never changed.
+# Leaves the reason for a failure in CSA_ADD_ERR, so call it directly, not inside $(...).
 csa_marketplace_add() {
-  local n="${GIT_CONFIG_COUNT:-0}" url="https://github.com/$1"
-  env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
-    claude plugin marketplace add "$1"
-}
-
-# Say so when that rule is there and SSH does not work: every later update of the marketplaces, and
-# any other HTTPS clone, fails the same way outside this script. Somebody whose SSH works chose the
-# rule, and hears nothing. Read-only: the command to remove it is theirs to run.
-note_github_over_ssh() {
-  local url="https://github.com/CloudSecurityAlliance/DesktopSetup.git" sent ssh rule
-  if ! has_command git; then
+  local url="https://github.com/$1.git" to n="${GIT_CONFIG_COUNT:-0}"
+  # `2>&1 >/dev/null`: keep stderr, the reason, and discard stdout.
+  if CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 >/dev/null)"; then
     return 0
   fi
-  sent="$(git ls-remote --get-url "$url" 2>/dev/null)" || sent=""
-  if [[ -z "$sent" || "$sent" == https://* ]]; then
-    return 0
+  to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
+  case "$to" in
+    ssh://*|git+ssh://*|ssh+git://*) ;;
+    *://*|/*|.*) return 1 ;;
+    *:*) ;;                          # git@github.com:ORG/REPO, or an ssh host alias
+    *) return 1 ;;
+  esac
+  case "$n" in
+    *[!0-9]*) return 1 ;;
+  esac
+  n=$((10#$n))
+  CSA_ADD_ERR="$(env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
+    claude plugin marketplace add "$1" 2>&1 >/dev/null)" || return 1
+  # It worked, so the rule was the cause and SSH is not working: updates outside this script will fail.
+  if [[ -z "${CSA_SSH_RULE_SAID:-}" ]]; then
+    CSA_SSH_RULE_SAID=1
+    csa_internal_todo 43 "git is set to use SSH for GitHub's HTTPS addresses, and SSH isn't working here, so plugin updates will fail. This shows the setting and the file it is in; remove the github.com one" "git config --show-origin --get-regexp insteadof"
   fi
-  ssh="${GIT_SSH_COMMAND:-}"
-  if [[ -z "$ssh" ]]; then
-    ssh="$(git config core.sshCommand 2>/dev/null)" || ssh=""
-  fi
-  # BatchMode: never stop to ask about a passphrase or an unknown host.
-  if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${ssh:-ssh} -o BatchMode=yes -o ConnectTimeout=10" \
-      git ls-remote "$url" HEAD >/dev/null 2>&1 </dev/null; then
-    return 0
-  fi
-  rule="$(git config --global --get-regexp '^url\..*\.insteadof$' 2>/dev/null \
-    | awk -v url="$url" 'index(url, $2) == 1 { sub(/\.insteadof$/, "", $1); print $1; exit }')" || rule=""
-  if [[ -n "$rule" ]]; then
-    csa_internal_todo 43 "Stop git from using SSH for GitHub's HTTPS addresses. SSH doesn't work on this machine, so plugin updates will fail" \
-      "git config --global --unset-all $rule.insteadOf '^https:'"
-  else
-    csa_internal_todo 43 "Remove the git setting that uses SSH for GitHub's HTTPS addresses. SSH doesn't work on this machine, so plugin updates will fail. This shows where it is" \
-      "git config --show-origin --get-regexp insteadof"
-  fi
+  return 0
 }
 
 # Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and

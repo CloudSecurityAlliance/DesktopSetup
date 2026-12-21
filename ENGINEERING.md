@@ -795,9 +795,11 @@ Claude Code adds a marketplace over SSH, then falls back to HTTPS by itself. A m
 SSH may still have the git rule `url."git@github.com:".insteadOf "https://github.com/"`, which turns the
 fallback back into SSH, so with no SSH key every marketplace fails
 ([#152](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/152)). `csa_marketplace_add` /
-`Add-CsaMarketplace` out-rank that rule with a longer one, passed in the environment of that one command.
-`note_github_over_ssh` / `Show-GitHubOverSsh` give the command that removes the rule, only when it is
-there and SSH fails. Never change the person's git config for them.
+`Add-CsaMarketplace` try the plain way, and only if that fails *and* git sends the address over SSH, try
+again with a longer rule that out-ranks it, passed in the environment of that one command. A retry that
+works proves the cause, so the person is told once where the setting is. **Keep it that way:** probing
+SSH instead can hang or prompt, a mirror's rule must not be bypassed, and the person's git config is
+theirs to change.
 Tests: `tests/test_marketplace_https.py` and `tests/MarketplaceHttps.Tests.ps1`.
 
 ### A run that fails says so
@@ -1337,11 +1339,11 @@ Every one carries `Cache-Control: no-cache`. Keep it.
 
 ```bash
 # macOS — work tools / AI tools / update everything / CSA layer only
-s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s"
-s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s"
-s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s"
-s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s"
-s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-update.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-plugins.sh)" && bash -c "$s")
+(s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO)
 ```
 
 ```powershell

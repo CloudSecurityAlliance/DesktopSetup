@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:30Z"
+$ScriptVersion = "2026-12-21T20:38Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -170,6 +170,7 @@ function Test-CsaDebugRequested {
 }
 
 $SCRIPT_LABEL = 'windows-ai-tools.ps1'
+$CsaRerunSet = ''   # what the re-run command must set first
 $CsaRawBase = 'https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts'
 $CsaDebug = Test-CsaDebugRequested
 # Normalise it into the environment, so a child process inherits the setting whichever way it
@@ -179,6 +180,7 @@ $CsaLog = $null
 # Set by the last line of the run. Read by Write-CsaLogTail from a finally, which cannot
 # otherwise tell a completed run from an aborted one.
 $script:CsaCompleted = $false
+$script:CsaSshRuleSaid = $false   # Add-CsaMarketplace says it once a run
 
 if ($CsaDebug) {
     if ($env:CSA_LOG) {
@@ -390,7 +392,7 @@ function Show-CsaDebugHint {
         # what they typed is asking them to give up. One line because pasting two at once
         # has been observed to close the console - see the README.
         Write-Host "  if anything above went wrong, re-run with logging on and send the log:" -ForegroundColor DarkGray
-        Write-Host "    `$env:CSA_DEBUG = '1'; irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
+        Write-Host "    `$env:CSA_DEBUG = '1'; ${CsaRerunSet}irm $CsaRawBase/$SCRIPT_LABEL -Headers @{'Cache-Control'='no-cache'} | iex" -ForegroundColor DarkGray
     }
 }
 
@@ -2168,7 +2170,6 @@ function Setup-PluginMarketplaces {
             Write-Host "      $($f.Output)"
         }
     }
-    Show-GitHubOverSsh
 }
 
 # Register the CSA MCP server (csa-mcp) with Claude Code if missing.
@@ -2294,60 +2295,45 @@ function Invoke-CSAInternalSetup {
     Show-ClaudeDesktopFirstRun
 }
 
-# Add a plugin marketplace, with its HTTPS address kept on HTTPS (#152). Claude Code tries SSH and
-# then HTTPS by itself. But a machine once set up for SSH may still have the git rule
-# url."git@github.com:".insteadOf "https://github.com/", which turns the HTTPS try back into SSH,
-# so with no SSH key every marketplace fails. git follows the longest matching rule, so this repo's
-# address mapped to itself wins, for this one command. The person's git config is not touched.
+# Add a plugin marketplace, and retry when a git rule left over from an SSH setup got in the way
+# (#152). Claude Code tries SSH and then HTTPS by itself. But url."git@github.com:".insteadOf
+# "https://github.com/" turns the HTTPS try back into SSH, so with no SSH key both fail. git follows
+# the longest matching rule, so this address mapped to itself wins, for the one command. Only after
+# the plain way failed, and only when git really sends the address over SSH: a rule for a mirror is
+# left to work. The person's git config is never changed.
 function Add-CsaMarketplace {
     param([string]$Repo)
-    $url = "https://github.com/$Repo"
-    $previous = $env:GIT_CONFIG_COUNT
-    $n = [int]$previous
+    $result = Invoke-NativeCapture { claude plugin marketplace add $Repo }
+    if ($result.ExitCode -eq 0) { return $result }
+
+    $url = "https://github.com/$Repo.git"
+    # Only True or False leaves the block: the debug log records what does, and a git address can
+    # hold a password. SSH is ssh://, git@github.com:ORG/REPO or an ssh host alias; not C:/mirror.
+    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^((git\+)?ssh(\+git)?://|[^/:]{2,}:(?!//))' }
+    if ("$overSsh" -ne 'True') { return $result }
+
+    $n = 0
+    if ($env:GIT_CONFIG_COUNT -and -not [int]::TryParse($env:GIT_CONFIG_COUNT, [ref]$n)) { return $result }
+    $names = 'GIT_CONFIG_COUNT', "GIT_CONFIG_KEY_$n", "GIT_CONFIG_VALUE_$n"
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
     try {
         Set-Item "env:GIT_CONFIG_KEY_$n" "url.$url.insteadOf"
         Set-Item "env:GIT_CONFIG_VALUE_$n" $url
         $env:GIT_CONFIG_COUNT = "$($n + 1)"
-        return (Invoke-NativeCapture { claude plugin marketplace add $Repo })
+        $result = Invoke-NativeCapture { claude plugin marketplace add $Repo }
     } finally {
         # Put back, because `irm ... | iex` runs this in the person's own window.
-        if ($previous) { $env:GIT_CONFIG_COUNT = $previous } else { Remove-Item env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue }
-        Remove-Item "env:GIT_CONFIG_KEY_$n", "env:GIT_CONFIG_VALUE_$n" -ErrorAction SilentlyContinue
+        foreach ($name in $names) {
+            if ($saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+        }
     }
-}
-
-# Say so when that rule is there and SSH does not work: every later update of the marketplaces, and
-# any other HTTPS clone, fails the same way outside this script. Somebody whose SSH works chose the
-# rule, and hears nothing. Read-only: the command to remove it is theirs to run.
-function Show-GitHubOverSsh {
-    if (-not (Has-Command git)) { return }
-    $url = 'https://github.com/CloudSecurityAlliance/DesktopSetup.git'
-    $sent = "$(Invoke-NativeOutput { git ls-remote --get-url $url })"
-    if (-not $sent -or $sent -like 'https://*') { return }
-
-    $previous = $env:GIT_SSH_COMMAND
-    $ssh = $previous
-    if (-not $ssh) { $ssh = "$(Invoke-NativeOutput { git config core.sshCommand })" }
-    if (-not $ssh) { $ssh = 'ssh' }
-    try {
-        # BatchMode: never stop to ask about a passphrase or an unknown host.
-        $env:GIT_SSH_COMMAND = "$ssh -o BatchMode=yes -o ConnectTimeout=10"
-        $code = Invoke-NativeQuiet { git ls-remote $url HEAD }
-    } finally {
-        if ($previous) { $env:GIT_SSH_COMMAND = $previous } else { Remove-Item env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue }
+    # It worked, so the rule was the cause and SSH is not working: updates outside this script will fail.
+    if ($result.ExitCode -eq 0 -and -not $script:CsaSshRuleSaid) {
+        $script:CsaSshRuleSaid = $true
+        Add-CsaInternalTodo 43 "git is set to use SSH for GitHub's HTTPS addresses, and SSH isn't working here, so plugin updates will fail. This shows the setting and the file it is in; remove the github.com one" 'git config --show-origin --get-regexp insteadof'
     }
-    if ($code -eq 0) { return }
-
-    $rule = ''
-    foreach ($line in (Invoke-NativeOutput { git config --global --get-regexp '^url\..*\.insteadof$' })) {
-        $key, $value = "$line" -split ' ', 2
-        if ($value -and $url.StartsWith($value)) { $rule = $key -replace '\.insteadof$', ''; break }
-    }
-    if ($rule) {
-        Add-CsaInternalTodo 43 "Stop git from using SSH for GitHub's HTTPS addresses. SSH doesn't work on this machine, so plugin updates will fail" "git config --global --unset-all $rule.insteadOf '^https:'"
-    } else {
-        Add-CsaInternalTodo 43 "Remove the git setting that uses SSH for GitHub's HTTPS addresses. SSH doesn't work on this machine, so plugin updates will fail. This shows where it is" 'git config --show-origin --get-regexp insteadof'
-    }
+    return $result
 }
 
 # Add an item to the closing to-do list, or warn where the script keeps no list (*-plugins and
