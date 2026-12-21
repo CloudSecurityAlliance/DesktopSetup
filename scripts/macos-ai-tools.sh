@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:48Z"
+SCRIPT_VERSION="2026-12-21T19:56Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -278,13 +278,16 @@ csa_debug_hint() {
 # exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
 # the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
-  local status=$?
+  local status=$? why
+  why="exit $status"
   if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
     status=1
+    # No number: the 0 was wrong, and what really stopped it (a crash, a Ctrl-C) isn't known here.
+    why="before the end"
   fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
-    warn "stopped early (exit $status). The last line above is where it got to."
+    warn "stopped early ($why). The last line above is where it got to."
     if [[ -z "${CSA_LOG:-}" ]]; then
       warn "no debug log was written — re-run with CSA_DEBUG=1 to get one."
     fi
@@ -427,8 +430,8 @@ csa_lsof_release() {
 # That exit reaches the EXIT trap (csa_on_exit, which then says "stopped early") only when this
 # runs in the installer's own shell. main() runs it inside $(...), through check_running_tools:
 # there the exit is the subshell's, the installer dies of the same signal itself, and csa_on_exit
-# runs once, sees status 0, and prints nothing - as it does on a Ctrl-C during any $(...) in this
-# script (measured, bash 3.2).
+# runs once and sees status 0 - as it does on a Ctrl-C during any $(...) in this script (measured,
+# bash 3.2). It says "stopped early (before the end)" because the last line was not reached.
 #
 # Not by raising the signal again: on bash 3.2 a signal raised inside its own trap never reached
 # a trap put back there (measured).
@@ -3059,6 +3062,10 @@ csa_internal_todo() {
 # moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
 # Once here, not in each setup: it is a fact about the machine, not about a server.
 note_claude_desktop_first_run() {
+  # Without HOME this can't be answered, and it is only a reminder: never end the run over it.
+  if [[ -z "${HOME:-}" ]]; then
+    return 0
+  fi
   if [[ ! -d "/Applications/Claude.app" && ! -d "$HOME/Applications/Claude.app" ]]; then
     return 0
   fi
@@ -3286,9 +3293,10 @@ csa_todo_add() {
   if [[ -z "${CSA_TODO_FILE:-}" ]]; then
     return 1
   fi
-  # Never fail the run over the to-do list: an install that worked matters more than the note
-  # about it. `|| true` because this file runs under `set -e`.
-  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" >> "$CSA_TODO_FILE" 2>/dev/null || true
+  # A failed write returns 1, like no list at all, so the caller prints the instruction itself.
+  # Every caller tests the result or adds `|| true`: this file runs under `set -e`, and the run
+  # must never end over the to-do list. stderr goes first, or the failed >> prints its own error.
+  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" 2>/dev/null >> "$CSA_TODO_FILE" || return 1
   return 0
 }
 

@@ -5009,8 +5009,8 @@ def wiring_preview_rows_under_internal_mcp_servers():
 
 @case
 def wiring_repair_uses_the_previewed_plan():
-    """main() runs preflight and setup_csa_internal_tools in its own shell; the repair is the
-    setup's last step, and `apply --approved` gets the very file the preview's `plan --out` wrote,
+    """main() runs preflight and setup_csa_internal_tools in its own shell; the repair comes
+    straight after the setup loop, with only reporting after it, and `apply --approved` gets the very file the preview's `plan --out` wrote,
     then `verify` runs. ok, info and warn lines become success, info and warn."""
     for name in MAC_ENTRY:
         text = sh_text(name)
@@ -5021,14 +5021,19 @@ def wiring_repair_uses_the_previewed_plan():
         setup = [ln.strip() for ln in
                  code_only(sh_fn(text, "setup_csa_internal_tools", name)).split("\n")
                  if ln.strip()]
-        expect(setup[-2:] == ["repair_csa_registrations", "}"],
-               f"{name}: repair_csa_registrations is not the last step of "
-               f"setup_csa_internal_tools")
+        # What may follow it only reports: a setup that stopped (#154), a Desktop never opened (#156).
+        after = setup[len(setup) - setup[::-1].index("done"):]
+        expect(after[:2] == ["repair_csa_registrations", 'if [[ -n "$stopped_setups" ]]; then']
+               and after[2].startswith("csa_internal_todo 5 ")
+               and after[3:] == ["fi", "note_claude_desktop_first_run", "}"],
+               f"{name}: repair_csa_registrations does not come straight after the setup loop, "
+               f"with only reporting after it: {after}")
         with rig_dir() as t:
             rig = Rig(t).override()
             rc, out, err = rig.run(name, "__internal_block >/dev/null\nsetup_csa_internal_tools\n"
                                          "echo DONE", block=True,
-                                   extra=("setup_csa_internal_tools",),
+                                   extra=("setup_csa_internal_tools", "csa_internal_todo",
+                                          "note_claude_desktop_first_run"),
                                    stubs="csa_tool_repairs() { :; }")
             calls = rig.py_calls()
             runs = rig.log("python path")
@@ -6032,8 +6037,8 @@ WIRING_MUTATIONS = [
      '    echo "                       ' + EACH_PRINTS + '"\n    csa_registrations_preview',
      (_UP, _PL)),
     ("wiring_repair_uses_the_previewed_plan", "drop the repair from setup_csa_internal_tools",
-     "  # Last, behind the same gate and after every setup above: the plan's registration "
-     "repairs.\n  repair_csa_registrations\n}", "}", MAC_ENTRY),
+     "  # Behind the same gate and after every setup above: the plan's registration "
+     "repairs.\n  repair_csa_registrations\n", "", MAC_ENTRY),
     ("wiring_repair_uses_the_previewed_plan", "approve a plan of the repair's own, not the one shown",
      '    approved="$CSA_REG_DIR/plan.json"\n',
      '    approved="$CSA_REG_DIR/plan-with-no-findings.json"\n', MAC_ENTRY),

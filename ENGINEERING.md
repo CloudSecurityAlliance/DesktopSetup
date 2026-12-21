@@ -773,8 +773,8 @@ Now any script or nested setup script appends to `CSA_TODO_FILE`, tab-separated:
 
 Orders: **5** finish a setup that stopped, **10** restart, **15** open Claude Desktop, **20** sign in,
 **30** needs someone else, **40+** the installer's own.
-Items are de-duplicated on the item, and the list renders **last** — nothing may print after it
-or it stops being the final thing on screen, which was the original defect.
+Items are de-duplicated on the item, and the list renders **last** — only the debug hint may
+print after it, or it stops being the final thing on screen, which was the original defect.
 
 **`CSA_TODO_FILE` is set by the two `*-ai-tools` installers only.** The `*-plugins` and
 `*-update` scripts run the same nested setup scripts with no ledger, so
@@ -973,7 +973,7 @@ The measurements behind the figures and rulings below (M0–M7) are in
 2. **Consent** is the existing `confirm`. `NONINTERACTIVE=1` agrees, as it does for every step
    (it is also set when `CI` is set or stdin is not a terminal). End of input at the prompt is a
    no.
-3. **After the four gate setups,** as the last step of `setup_csa_internal_tools`:
+3. **After the four gate setups,** in `setup_csa_internal_tools`, with only reporting after it:
    `repair_csa_registrations` runs `apply --approved <dir>/plan.json`, then `verify` without
    `--run`. So it is behind the same `gh` gate, and every standard binary has been installed or
    rebuilt first. It finds the Python and checks the `.py` again, shows each `ok`, `info` and

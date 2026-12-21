@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T19:48Z"
+$ScriptVersion = "2026-12-21T19:56Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2319,6 +2319,8 @@ function Add-CsaInternalTodo {
 # the person to open it would be a to-do that never goes away. Which one it uses is unmeasured
 # (#184).
 function Show-ClaudeDesktopFirstRun {
+    # Without these it can't be answered, and it is only a reminder: never end the run over it.
+    if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
     if (Test-Path (Join-Path $env:APPDATA 'Claude')) { return }
     if (Test-Path (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude')) { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
@@ -2584,6 +2586,16 @@ function Add-CsaTodo {
     }
 }
 
+# Forget the ledger this run made. Run with `irm ... | iex`, a script's functions and environment
+# stay in the window, so windows-plugins.ps1 or windows-update.ps1 run there next would find
+# Add-CsaTodo and this path, and add to a list that neither of them ever shows.
+function Close-CsaTodoLedger {
+    if (-not $script:CsaOwnsTodoFile) { return }
+    if ($env:CSA_TODO_FILE) { Remove-Item $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue }
+    Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
+    $script:CsaOwnsTodoFile = $false
+}
+
 # Renders the ledger and removes it. Called last, after every nested script has had its say.
 function Show-CsaTodoList {
     if (-not $env:CSA_TODO_FILE) { return }
@@ -2829,6 +2841,7 @@ try {
     Main
     $script:CsaCompleted = $true
 } finally {
+    Close-CsaTodoLedger
     Write-CsaStateSnapshot
     Write-CsaLogTail
     Show-CsaDebugHint

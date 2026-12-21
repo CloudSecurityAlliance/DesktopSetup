@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:48Z"
+SCRIPT_VERSION="2026-12-21T19:56Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -169,13 +169,16 @@ csa_debug_hint() {
 # exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
 # the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
-  local status=$?
+  local status=$? why
+  why="exit $status"
   if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
     status=1
+    # No number: the 0 was wrong, and what really stopped it (a crash, a Ctrl-C) isn't known here.
+    why="before the end"
   fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
-    warn "stopped early (exit $status). The last line above is where it got to."
+    warn "stopped early ($why). The last line above is where it got to."
     if [[ -z "${CSA_LOG:-}" ]]; then
       warn "no debug log was written — re-run with CSA_DEBUG=1 to get one."
     fi

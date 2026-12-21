@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T19:48Z"
+SCRIPT_VERSION="2026-12-21T19:56Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -246,13 +246,16 @@ csa_debug_hint() {
 # exit without it is a failure whatever the status says. `exit`, not `return`: returning 1 from
 # the trap changes the script's status only while `set -e` is on (measured on 3.2.57).
 csa_on_exit() {
-  local status=$?
+  local status=$? why
+  why="exit $status"
   if [[ $status -eq 0 && -z "${CSA_COMPLETED:-}" ]]; then
     status=1
+    # No number: the 0 was wrong, and what really stopped it (a crash, a Ctrl-C) isn't known here.
+    why="before the end"
   fi
   if [[ $status -ne 0 ]]; then
     printf '\n'
-    warn "stopped early (exit $status). The last line above is where it got to."
+    warn "stopped early ($why). The last line above is where it got to."
     if [[ -z "${CSA_LOG:-}" ]]; then
       warn "no debug log was written — re-run with CSA_DEBUG=1 to get one."
     fi
@@ -2096,6 +2099,10 @@ csa_internal_todo() {
 # moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
 # Once here, not in each setup: it is a fact about the machine, not about a server.
 note_claude_desktop_first_run() {
+  # Without HOME this can't be answered, and it is only a reminder: never end the run over it.
+  if [[ -z "${HOME:-}" ]]; then
+    return 0
+  fi
   if [[ ! -d "/Applications/Claude.app" && ! -d "$HOME/Applications/Claude.app" ]]; then
     return 0
   fi

@@ -81,7 +81,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Item function:global:npm -ErrorAction SilentlyContinue
+    Remove-Item function:npm -ErrorAction SilentlyContinue
     Remove-Variable NpmCalls, NpmOutdatedText, NpmOutdatedExit, NpmInstallExit -Scope Global -ErrorAction SilentlyContinue
 }
 

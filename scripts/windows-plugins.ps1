@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T19:48Z"
+$ScriptVersion = "2026-12-21T19:56Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -1011,6 +1011,8 @@ function Add-CsaInternalTodo {
 # the person to open it would be a to-do that never goes away. Which one it uses is unmeasured
 # (#184).
 function Show-ClaudeDesktopFirstRun {
+    # Without these it can't be answered, and it is only a reminder: never end the run over it.
+    if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
     if (Test-Path (Join-Path $env:APPDATA 'Claude')) { return }
     if (Test-Path (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude')) { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.

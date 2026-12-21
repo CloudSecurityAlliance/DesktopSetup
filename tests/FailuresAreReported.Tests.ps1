@@ -45,7 +45,7 @@ BeforeAll {
         return $texts
     }
 
-    # Three setups; the second adds its own sign-in to-do and then dies, as the real one did.
+    # Three setups; the second dies.
     $script:Setups = @{
         'csa-one-setup.ps1'   = '$global:Ran += "one"'
         'csa-two-setup.ps1'   = '$global:Ran += "two"; throw "it broke"'
@@ -64,7 +64,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Item function:global:gh, function:global:winget -ErrorAction SilentlyContinue
+    Remove-Item function:gh, function:winget -ErrorAction SilentlyContinue
     Remove-Variable GhSetups, Ran, WingetText, WingetCalls -Scope Global -ErrorAction SilentlyContinue
 }
 
@@ -125,6 +125,12 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
         $global:WingetCalls | Should -BeLike '*--exact*'
     }
 
+    It 'does not end the run when Windows gives no data folders' {
+        $env:APPDATA = $null; $env:LOCALAPPDATA = $null
+        { Show-ClaudeDesktopFirstRun } | Should -Not -Throw
+        Should -Invoke Add-CsaTodo -Times 0 -Exactly
+    }
+
     It 'says nothing when Desktop is not installed' {
         Show-ClaudeDesktopFirstRun
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
@@ -140,5 +146,46 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
         Show-ClaudeDesktopFirstRun
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
         $global:WingetCalls.Count | Should -Be 0
+    }
+}
+
+Describe 'windows-ai-tools.ps1: the real to-do list' {
+    BeforeAll {
+        foreach ($text in (Get-FunctionClosure -Path "$PSScriptRoot/../scripts/windows-ai-tools.ps1" -Roots @('Add-CsaInternalTodo', 'Add-CsaTodo', 'Show-CsaTodoList', 'Close-CsaTodoLedger'))) {
+            . ([scriptblock]::Create($text))
+        }
+        $CsaLog = $null
+        $script:SavedTodo = $env:CSA_TODO_FILE
+    }
+
+    AfterAll { if ($script:SavedTodo) { $env:CSA_TODO_FILE = $script:SavedTodo } else { Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue } }
+
+    BeforeEach {
+        $env:CSA_TODO_FILE = Join-Path $TestDrive 'todo.tsv'
+        $script:CsaOwnsTodoFile = $true
+        $script:Shown = @()
+        Mock Write-Host { $script:Shown += "$Object" }
+        Mock Write-Warn {}
+    }
+
+    It 'shows the stopped setup before the sign-in it had already added' {
+        $null = Add-CsaTodo 20 'Sign in to two' '-' '-'
+        Add-CsaInternalTodo 5 'Finish setting up csa-two: setup stopped partway'
+        Show-CsaTodoList
+        @($script:Shown | Where-Object { $_ -match '^  \d\. ' }) | Should -Be @('  1. Finish setting up csa-two: setup stopped partway', '  2. Sign in to two')
+        Should -Invoke Write-Warn -Times 0 -Exactly
+    }
+
+    It 'leaves no list behind for the next script in the same window, which then warns' {
+        Close-CsaTodoLedger
+        $env:CSA_TODO_FILE | Should -BeNullOrEmpty
+        Add-CsaInternalTodo 5 'Finish setting up csa-two'
+        Should -Invoke Write-Warn -Times 1 -Exactly
+    }
+
+    It 'leaves alone a list that another script made' {
+        $script:CsaOwnsTodoFile = $false
+        Close-CsaTodoLedger
+        $env:CSA_TODO_FILE | Should -Not -BeNullOrEmpty
     }
 }

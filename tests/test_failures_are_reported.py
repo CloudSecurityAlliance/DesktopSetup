@@ -11,7 +11,7 @@ Three defects, one theme: something went wrong and the installer's ending looked
         Desktop creates that on first launch. On a fresh machine all of them skipped it silently.
 
 Everything under test is extracted from the shipping scripts, never copied. `--self-test`
-(ADR-005) runs the same cases against the exit trap as it stood at 19972f7, and against scripts
+(ADR-005) runs the same cases against the exit status logic of 19972f7, and against scripts
 broken on purpose. Each must be caught by the case named for it.
 
 bash 5 gives a `set -u` abort status 1, so on Linux the unbound-variable case passes with the old
@@ -64,7 +64,8 @@ warn() { printf 'WARN %s\\n' "$*"; }
 csa_debug_hint() { echo HINT; }
 """
 
-# The trap as it stood at 19972f7, the commit before the fix: the control.
+# The control: how the trap at 19972f7, the commit before the fix, decided the exit status. Reduced
+# to that; its directory cleanup and second warning are left out.
 OLD_TRAP = """csa_on_exit() {
   local status=$?
   if [[ $status -ne 0 ]]; then
@@ -152,6 +153,11 @@ def the_environment_cannot_claim_success(texts: dict) -> None:
         expect(rc != 0, f"{name}: an inherited CSA_COMPLETED made an unfinished run a success")
 
 
+def an_unknown_cause_gets_no_number(texts: dict) -> None:
+    for name, _, out in each_trap(texts, "exit 0\n"):
+        expect("stopped early (before the end)" in out, f"{name}: invented a cause: {out}")
+
+
 def each_script_ends_by_saying_it_finished(texts: dict) -> None:
     for name in HOOKED:
         lines = [ln for ln in texts[name].splitlines() if ln.strip()]
@@ -237,6 +243,22 @@ def a_setup_that_dies_is_in_the_closing_list(texts: dict) -> None:
                f"{name}: keeps no list, and did not say it at the end: {after_repair(out)}")
 
 
+def a_list_that_cannot_be_written_still_warns(texts: dict) -> None:
+    text = texts["macos-ai-tools.sh"]
+    parts = [HELPERS, function(text, "csa_todo_add"), function(text, "csa_internal_todo")]
+    rc, out = run("\n".join(parts) + 'csa_internal_todo 5 "DO THIS"\necho AFTER\n',
+                  {"CSA_TODO_FILE": "/dev/null/missing"})
+    expect(rc == 0 and out.split("\n")[:2] == ["WARN DO THIS", "AFTER"], f"exit {rc}: {out}")
+
+
+def no_home_does_not_end_the_run(texts: dict) -> None:
+    for name in WITH_SETUPS:
+        for line in ("unset HOME", "HOME="):
+            rc, out = run(HELPERS + function(texts[name], "note_claude_desktop_first_run")
+                          + f"{line}\nnote_claude_desktop_first_run\necho AFTER\n")
+            expect(rc == 0 and out == "AFTER\n", f"{name}: {line}: exit {rc}: {out}")
+
+
 def every_setup_that_dies_is_named(texts: dict) -> None:
     for name in WITH_SETUPS:
         out = closing(texts, name, dies=("csa-one-setup.sh", "csa-three-setup.sh"))
@@ -262,7 +284,8 @@ def a_desktop_never_opened_is_mentioned(texts: dict) -> None:
 
 CASES = (unbound_variable_is_a_failure, ended_early_with_status_0, a_failure_keeps_its_own_status,
          a_finished_run_is_a_success, the_environment_cannot_claim_success,
-         each_script_ends_by_saying_it_finished, a_setup_that_dies_is_in_the_closing_list,
+         an_unknown_cause_gets_no_number, a_list_that_cannot_be_written_still_warns,
+         no_home_does_not_end_the_run, each_script_ends_by_saying_it_finished, a_setup_that_dies_is_in_the_closing_list,
          every_setup_that_dies_is_named, nothing_is_said_when_nothing_failed,
          a_desktop_never_opened_is_mentioned)
 
@@ -279,6 +302,10 @@ MUTATIONS = (
      '  exit "$status"\n}\n', "  return $status\n}\n"),
     (the_environment_cannot_claim_success, "take CSA_COMPLETED from the environment",
      "unset CSA_COMPLETED\n", ""),
+    (a_list_that_cannot_be_written_still_warns, "ignore a failed write to the list",
+     '2>/dev/null >> "$CSA_TODO_FILE" || return 1\n', '2>/dev/null >> "$CSA_TODO_FILE" || true\n'),
+    (no_home_does_not_end_the_run, "assume HOME is set",
+     '  if [[ -z "${HOME:-}" ]]; then\n    return 0\n  fi\n', ""),
     (each_script_ends_by_saying_it_finished, "do something after the last line",
      "\nCSA_COMPLETED=1\n", "\nCSA_COMPLETED=1\necho more\n"),
     (a_setup_that_dies_is_in_the_closing_list, "forget which setup failed",
@@ -309,7 +336,7 @@ def self_test() -> int:
 
     old = {n: re.sub(r"^csa_on_exit\(\) \{\n.*?^trap csa_on_exit EXIT\n", lambda _: OLD_TRAP, t,
                      flags=re.S | re.M) for n, t in load().items()}
-    must_fail(ended_early_with_status_0, "the trap as it stood at 19972f7", old)
+    must_fail(ended_early_with_status_0, "the exit status logic of 19972f7", old)
     version = subprocess.run([BASH, "-c", 'echo "${BASH_VERSINFO[0]}"'], capture_output=True,
                              text=True).stdout.strip()
     if version == "3":
