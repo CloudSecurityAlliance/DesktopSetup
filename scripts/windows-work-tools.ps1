@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:37Z"
+$ScriptVersion = "2026-12-21T23:08Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -1089,9 +1089,11 @@ function Show-Summary {
             Write-Host "  - Run 'gh auth login' to authenticate with GitHub"
         }
     }
-    if (-not (Invoke-NativeOutput { git config --global user.name }) -or -not (Invoke-NativeOutput { git config --global user.email })) {
-        Write-Host '  - Configure Git identity: git config --global user.name "Your Name"'
-        Write-Host '    and: git config --global user.email "you@example.com"'
+    if (-not (Invoke-NativeOutput { git config --global user.name })) {
+        Write-Host '  - Set your Git name: git config --global user.name "Your Name"'
+    }
+    if (-not (Invoke-NativeOutput { git config --global user.email })) {
+        Write-Host '  - Set your Git email: git config --global user.email "you@example.com"'
     }
     if ($script:InstallDev) {
         if (Has-Command aws) {

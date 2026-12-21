@@ -1006,9 +1006,11 @@ summary() {
   if has_command gh && ! gh auth status >/dev/null 2>&1; then
     echo "  - Run 'gh auth login' to authenticate with GitHub"
   fi
-  if [[ -z "$(git config --global user.name 2>/dev/null)" ]] || [[ -z "$(git config --global user.email 2>/dev/null)" ]]; then
-    echo "  - Configure Git identity: git config --global user.name \"Your Name\""
-    echo "    and: git config --global user.email \"you@example.com\""
+  if [[ -z "$(git config --global user.name 2>/dev/null)" ]]; then
+    echo "  - Set your Git name: git config --global user.name \"Your Name\""
+  fi
+  if [[ -z "$(git config --global user.email 2>/dev/null)" ]]; then
+    echo "  - Set your Git email: git config --global user.email \"you@example.com\""
   fi
   if [[ "$INSTALL_DEV" == true ]]; then
     echo "  - Run 'aws configure' to set up AWS credentials"

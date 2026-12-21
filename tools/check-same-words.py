@@ -8,9 +8,11 @@ set. This compares the words.
 
 For every pair of steps in check-parity.py's EQUIV, each phrase one platform prints must be somewhere
 in the other platform's copy of that step. A phrase is what is left of a printed string between its
-variables, split at `: `, `; `, `. `, `, ` and ` (`; case and punctuation don't count, so a dash may be
-`—` in bash and `--` in PowerShell. The other side is searched whole, so it may build the same sentence
-from other pieces.
+variables, split at `: `, `; `, `. `, `, ` and ` (`, from the strings a print call is given. Case and
+punctuation don't count, so a dash between words may be `—` in bash and `--` in PowerShell, but a dash
+inside a word does, so `--global` is not `global`. The other side is searched whole, so it may build the
+same sentence from other pieces, or keep it in a variable: a message moved into a variable it never
+prints still counts as said.
 
 A real difference is declared, with its reason:
   * ONE_SIDED: this phrase, in this step, belongs to one platform.
@@ -20,7 +22,8 @@ is compared from the start.
 
 What it can't see: a phrase that a step gets from another function it calls (the to-do list's own
 wording, for one), whether a phrase is printed under the same condition on both sides, and a phrase of
-three letters or fewer.
+three letters or fewer. What it can't read, it reports rather than skips: a shared step whose body it
+can't find, and printed text in a heredoc or a here-string. A command continued on the next line is read as one line.
 
     python3 tools/check-same-words.py [--self-test] [--rev <git-rev>]
 
@@ -80,10 +83,12 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("*", "summary", MAC): {"homebrew": BREW},
     ("macos-ai-tools.sh", "summary", MAC): {
         "standard build": "Windows doesn't look for a free-threaded Python",
+        "macos-update sh": COMMAND,
         "see the warnings above": "Windows leaves the row out when it finds no Python",
         "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
         **dict.fromkeys(BANNER, RELOAD)},
     ("macos-ai-tools.sh", "summary", WIN): {
+        "windows-update ps1": COMMAND,
         "open a new terminal window for claude code no flicker to take effect in future sessions":
             "on macOS the banner about reloading the shell covers it"},
     ("macos-ai-tools.sh", "csa_show_todo_list", WIN): {
@@ -91,20 +96,20 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
     ("macos-work-tools.sh", "summary", MAC): {
         "your path has been updated": RELOAD, "source / zshrc": RELOAD,
-        "s curl fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
-        "macos ai tools sh bash c": COMMAND,
+        "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
+        "macos-ai-tools sh bash -c": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},
     ("macos-work-tools.sh", "summary", WIN): {
         "vs code": VERSIONS, "aws cli": VERSIONS, "wrangler": VERSIONS,
         "irm https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
-        "windows ai tools ps1 iex": COMMAND},
+        "windows-ai-tools ps1 iex": COMMAND},
     ("macos-update.sh", "sync_plugin_marketplaces", MAC): dict.fromkeys(
         ("refreshing plugin marketplaces", "marketplace update failed", "continuing"),
         "windows-update.ps1 does the refresh, in the same words, in Main"),
     ("macos-update.sh", "summary", MAC): {
-        "brew install formula version": RESTORE, "python3 m pip install r": RESTORE},
+        "brew install formula version": RESTORE, "python3 -m pip install -r": RESTORE},
     ("macos-update.sh", "summary", WIN): {
-        "winget install id package version version": RESTORE, "python m pip install r": RESTORE},
+        "winget install --id package --version version": RESTORE, "python -m pip install -r": RESTORE},
 }
 
 
@@ -127,7 +132,7 @@ BREAK = re.compile(r"[:;.,]\s|\s\(|[:;.,)]*$")
 
 
 def words(text: str) -> str:
-    return " ".join(re.sub(r"[^a-z0-9/]+", " ", text.lower()).split())
+    return " ".join(w for w in re.sub(r"[^a-z0-9/-]+", " ", text.lower()).split() if w.strip("-"))
 
 
 def without_calls(line: str) -> str:
@@ -146,18 +151,55 @@ def without_calls(line: str) -> str:
     return "".join(out)
 
 
-def body(text: str, step: str, side: str) -> list[str]:
-    head = rf"^{re.escape(step)}\(\)\s*\{{\n" if side == MAC else rf"^function {re.escape(step)}\s*\{{\n"
-    m = re.search(head + r"(.*?)^\}", text, re.S | re.M)
-    return [l for l in m.group(1).splitlines() if not l.lstrip().startswith("#")] if m else []
+class Unreadable(Exception):
+    """A step this check can't read, so it can't say the two agree."""
+
+
+def body(text: str, step: str, side: str) -> list[str] | None:
+    """The step's lines, comments left out: [] when it isn't defined, None when it can't be read."""
+    head = (rf"^{re.escape(step)}\(\)\s*\{{(.*)$" if side == MAC else rf"^function {re.escape(step)}\s*\{{(.*)$")
+    m = re.search(head, text, re.M | (0 if side == MAC else re.I))
+    if not m:
+        return []
+    if m.group(1).strip():                              # all on one line: name() { ...; }
+        line = m.group(1).rstrip()
+        return [line[:-1]] if line.endswith("}") else None
+    end = re.compile(r"^\}", re.M).search(text, m.end())
+    if not end:
+        return None
+    return [l for l in text[m.end() + 1:end.start()].splitlines() if not l.lstrip().startswith("#")]
+
+
+# Text a print call takes from the lines below it: a heredoc in bash, a here-string in PowerShell.
+HIDDEN = {
+    MAC: re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?[A-Za-z_]\w*"),
+    WIN: re.compile(r"@[\"']\s*$"),
+}
+CONTINUED = {MAC: "\\", WIN: "`"}
+
+
+def joined(lines: list[str], side: str) -> list[str]:
+    """A command continued on the next line, read as the one line the shell reads."""
+    out, held = [], ""
+    for line in lines:
+        if line.rstrip().endswith(CONTINUED[side]):
+            held += line.rstrip()[:-1] + " "
+        else:
+            out.append(held + line)
+            held = ""
+    return out + [held] if held else out
 
 
 def phrases(lines: list[str], side: str) -> list[str]:
     out: dict[str, None] = {}
-    for line in lines:
-        if not PRINTS[side].search(line):
+    for line in joined(lines, side):
+        if HIDDEN[side].search(line):
+            raise Unreadable(line.strip())
+        line = without_calls(line)              # a print inside $( ... ) is not this step's
+        said = PRINTS[side].search(line)
+        if not said:
             continue
-        for double, single in STRING.findall(without_calls(line)):
+        for double, single in STRING.findall(line[said.start():]):
             for part in VARIABLE.split((double or single).replace('\\"', '"').replace('`"', '"')):
                 for piece in BREAK.split(part):
                     phrase = words(piece)
@@ -182,10 +224,17 @@ def check(files: dict[str, str], one_sided, different) -> list[str]:
         mac, win = files[mac_name], files[win_name]
         for step in PARITY.steps(mac, bash=True) or []:
             other = PARITY.EQUIV.get(step)
-            if other is None or not body(win, other, WIN):
+            if other is None or body(win, other, WIN) == []:
                 continue                                    # check-parity.py's to report
             seen.add(step)
-            differences = compare(body(mac, step, MAC), body(win, other, WIN))
+            try:
+                mac_body, win_body = body(mac, step, MAC), body(win, other, WIN)
+                if mac_body is None or win_body is None:
+                    raise Unreadable("its body")
+                differences = compare(mac_body, win_body)
+            except Unreadable as e:
+                found.append(f"{mac_name}: can't read what {step} / {other} prints, so can't compare it: {e}")
+                continue
             if step in different:
                 if differences:
                     still_differ.add(step)
@@ -225,28 +274,52 @@ def self_test() -> int:
     real = read_all(None)
     missed = 0
 
-    def case(what: str, expect: str | None, edits=(), one_sided=ONE_SIDED, different=DIFFERENT) -> None:
+    def case(what: str, expect: str | None, edits=(), one_sided=ONE_SIDED, different=DIFFERENT, equiv=None) -> None:
         nonlocal missed
         files = dict(real)
         for name, old, new in edits:
             if old not in files[name]:
                 raise SystemExit(f"self-test fixture is stale: {name} no longer holds {old!r}")
             files[name] = files[name].replace(old, new, 1)
-        got = check(files, one_sided, different)
+        before = dict(PARITY.EQUIV)
+        PARITY.EQUIV.update(equiv or {})
+        try:
+            got = check(files, one_sided, different)
+        finally:
+            PARITY.EQUIV.clear()
+            PARITY.EQUIV.update(before)
         good = not got if expect is None else any(expect in line for line in got)
         missed += not good
         print(f"  {'ok  ' if good else 'FAIL'}  {what}" + ("" if good else f": {got}"))
 
     ai, win_ai, work = "macos-ai-tools.sh", "windows-ai-tools.ps1", "windows-work-tools.ps1"
     learn = '    Write-Info "Learn Claude Code in your terminal:"\n'
-    identity = "        Write-Host '  - Configure Git identity: git config --global user.name \"Your Name\"'\n"
+    identity = "        Write-Host '  - Set your Git name: git config --global user.name \"Your Name\"'\n"
     case("the real scripts pass", None)
-    case("a line Windows kept after macOS dropped it (#111)", 'says "npm update g update the clis"',
+    case("a line Windows kept after macOS dropped it (#111)", 'says "npm update -g update the clis"',
          [(win_ai, learn, '    Write-Host "  npm update -g        update the CLIs"\n' + learn)])
-    case("a line only macOS has (Windows and the Git identity)", 'says "configure git identity"',
+    case("a line only macOS has (Windows and the Git identity)", 'says "set your git name"',
          [(work, identity, "")])
-    case("a phrase that is there in a comment only", 'says "configure git identity"',
-         [(work, identity, "        # Configure Git identity: git config --global user.name\n")])
+    case("a phrase that is there in a comment only", 'says "set your git name"',
+         [(work, identity, "        # Set your Git name: git config --global user.name\n")])
+    case("a command that lost its dashes", 'Show-Summary says "git config global user name your name"',
+         [(work, "Set your Git name: git config --global user.name", "Set your Git name: git config global user.name")])
+    case("a string before the print call is not printed", None,
+         [(ai, '    info "Updating Gemini CLI"\n', '    [[ "$state" == "pending" ]] && info "Updating Gemini CLI"\n')])
+    case("a step made one line on one side is still read", 'says "install failed"',
+         [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed" }\nfunction Install-Gemini-Old {\n')])
+    case("a step whose end can't be found is reported", "can't read what install_gemini",
+         [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed"\nfunction Install-Gemini-Old {\n')])
+    case("a heredoc in a shared step is reported", "can't read what install_gemini",
+         [(ai, "\ninstall_gemini() {\n", "\ninstall_gemini() {\n  cat <<EOF\nInstallation requires a restart\nEOF\n")])
+    case("a here-string in a shared step is reported", "can't read what install_gemini",
+         [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini {\n    Write-Host @\"\nInstallation requires a restart\n\"@\n")])
+    case("a print call continued on the next line is read whole", 'says "requires a restart"',
+         [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Installation" \\\n    "requires a restart"\n')])
+    case("a step added to both scripts is compared at once", 'says "installing the fax"',
+         [(ai, "\nmain() {\n", '\ninstall_fax() {\n  info "Installing the fax"\n}\n\nmain() {\n  install_fax\n'),
+          (win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Fax {\n    Write-Info "Installing a fax"\n}\n\nfunction Install-Gemini {\n')],
+         equiv={"install_fax": "Install-Fax"})
     case("one word changed", "one feature at a clock", [(win_ai, "one feature at a time", "one feature at a clock")])
     case("a warning in a step that said the same", "gemini went missing",
          [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Gemini went missing"\n')])
