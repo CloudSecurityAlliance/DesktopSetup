@@ -807,11 +807,16 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   `system-defaults.json`, so writing 90 days there would shorten an organization's longer period, or
   turn deletion back on.
 - **Gemini CLI's rules are read as its own code reads them** (`validateRetentionConfig` in 0.68.0).
-  It deletes nothing when deletion is off, the count is below 1, it can't read the period (`0d` and
-  `90 days` included), or the period is shorter than `minRetention`, which is a day when missing or
-  unreadable. Periods take any number of digits, so `0000000060d` is 60 days. In each of these, writing
-  90 days would turn deletion on, so the step doesn't. A value of a type Gemini CLI reads its own way
-  (`"false"`, `"9"`) is left alone with a note.
+  It deletes nothing when deletion is off, it can't read the period (`0d` and `90 days` included), the
+  period is shorter than `minRetention` (a day when missing or unreadable), the count is below 1 (`null`
+  included), or there is neither a period nor a count. Periods take any number of digits, so
+  `0000000060d` is 60 days. In each of these, writing 90 days would turn deletion on, so the step
+  doesn't. A period JavaScript reads as false (`0`, `""`) with a count deletes by count only, and
+  adding a period would add a second way to delete, so that is left alone too, as is a value of a type
+  Gemini CLI reads its own way (`"false"`, `"9"`).
+- **`system-defaults.json` may or may not count.** Gemini CLI skips it unless its owner and permissions,
+  and its folders', pass a check of its own. Rather than copy that check, the step judges the person's
+  settings with and without the file, and changes them only when both agree.
 - **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
   them), a number a float can't hold, a byte-order mark.
 - **The file is written in place, not swapped for a new one.** A new file loses the old one's access
@@ -819,14 +824,17 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
   is put back and the copy removed; if putting it back fails too, the run says the file may be damaged
   and names the copy. It is opened without waiting, and refused unless it is an ordinary file, so a
-  FIFO can't hold the run.
+  FIFO can't hold the run. A new file is written whole under another name and hard-linked into place,
+  which never replaces one that appeared meanwhile.
 - **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
   Claude Code's managed settings, and either client's project settings, can still override it, and the
   step doesn't look. A Gemini CLI project whose `minRetention` is longer than 30 days has deletion off
   until the user's 90 days turn it on there; the README says so.
 - **Accepted:** an edit by another program in the instant between the last look at the file and the
   write is lost, and a power cut in that instant can leave the file damaged. On macOS and Linux a write
-  by its owner clears a set-user-ID bit on the file, which a settings file has no reason to carry.
+  by its owner clears a set-user-ID bit on the file, which a settings file has no reason to carry. A run
+  killed partway through a write leaves the copy in the temporary folder without naming it. On Windows,
+  the copy takes the temporary folder's permissions, which are normally the user's alone.
 
 Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 

@@ -18,7 +18,6 @@ Exit 0, or 1 when there was a problem.
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import shutil
@@ -149,48 +148,69 @@ class Settings:
             self.make(new)
             return
         try:
-            with os.fdopen(open_regular(self.path, os.O_RDWR), "r+b", buffering=0) as f:
-                if f.read() != self.raw:
-                    raise Unusable(f"{self.shown} changed while this ran, so run it again")
-                handle, copy = tempfile.mkstemp(prefix="csa-history-before-", suffix=".json")      # mode 600
-                with os.fdopen(handle, "wb") as kept:
-                    kept.write(self.raw)
-                    kept.flush()
-                    os.fsync(kept.fileno())
-                try:
-                    fill(f, new)
-                except OSError as e:
-                    try:
-                        fill(f, self.raw)
-                    except OSError:
-                        raise Damaged(f"{self.shown} could not be written ({e.strerror}), nor put back, and may be "
-                                      f"damaged. What it held is in {copy}: copy it back before restarting") from e
-                    gone(copy)
-                    raise
-                gone(copy)
+            f = os.fdopen(open_regular(self.path, os.O_RDWR), "r+b", buffering=0)
         except OSError as e:
             raise Unusable(f"{self.shown} can't be written ({e.strerror})")
+        copy = None
+        try:
+            if f.read() != self.raw:
+                raise Unusable(f"{self.shown} changed while this ran, so run it again")
+            copy = self.keep()
+            try:
+                fill(f, new)
+            except OSError as e:
+                try:
+                    fill(f, self.raw)
+                except OSError:
+                    kept, copy = copy, None
+                    raise Damaged(f"{self.shown} could not be written ({e.strerror}), nor put back, and may be "
+                                  f"damaged. What it held is in {kept}: copy it back before restarting") from e
+                raise Unusable(f"{self.shown} can't be written ({e.strerror})")
+        except OSError as e:
+            raise Unusable(f"{self.shown} can't be read again ({e.strerror})")
+        finally:
+            try:
+                f.close()
+            except OSError:  # what was written is on the disk already: fill() ends in fsync
+                pass
+            if copy:
+                gone(copy)
+
+    def keep(self) -> str:
+        """A copy of what the file holds, in this user's own temporary folder, mode 600."""
+        try:
+            handle, copy = tempfile.mkstemp(prefix="csa-history-before-", suffix=".json")
+        except OSError as e:
+            raise Unusable(f"a copy of {self.shown} can't be kept first ({e.strerror})")
+        try:
+            with os.fdopen(handle, "wb") as kept:
+                kept.write(self.raw)
+                kept.flush()
+                os.fsync(kept.fileno())
+        except OSError as e:
+            gone(copy)
+            raise Unusable(f"a copy of {self.shown} can't be kept first ({e.strerror})")
+        return copy
 
     def make(self, new: bytes) -> None:
+        """Written whole under another name, then linked into place, which never replaces a file that
+        appeared meanwhile. Until the link, the settings file is not touched."""
+        temp = None
         try:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | BINARY, 0o600)
+            handle, temp = tempfile.mkstemp(prefix=".csa-history-new-", dir=os.path.dirname(self.path))
+            with os.fdopen(handle, "wb") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            os.link(temp, self.path)
         except FileExistsError:
             raise Unusable(f"{self.shown} was made by something else while this ran, so run it again")
         except OSError as e:
             raise Unusable(f"{self.shown} can't be made ({e.strerror})")
-        made = os.fstat(fd)
-        try:
-            with os.fdopen(fd, "r+b", buffering=0) as f:
-                fill(f, new)
-        except OSError as e:
-            try:                                   # only the file this made: another may have taken its name
-                now = os.lstat(self.path)
-                if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino):
-                    os.unlink(self.path)
-            except OSError:
-                pass
-            raise Unusable(f"{self.shown} can't be made ({e.strerror})")
+        finally:
+            if temp:
+                gone(temp)
 
 
 def gone(path: str) -> None:
@@ -229,13 +249,19 @@ def claude():
 
 
 def hours(period):
-    """A period such as 90d in hours, read as Gemini CLI reads it, or None when Gemini CLI can't. Any
-    number of digits, leading zeros too, and never 0."""
+    """A period such as 90d in hours, read as Gemini CLI reads it (parseInt, so a float, and infinite
+    past about 309 digits), or None when Gemini CLI can't read it. Never 0."""
     m = re.fullmatch(r"([0-9]+)([hdwm])", period) if isinstance(period, str) else None
-    digits = m[1].lstrip("0") if m else ""
-    if not digits:
-        return None
-    return (int(digits) if len(digits) <= 15 else math.inf) * HOURS[m[2]]
+    value = float(m[1]) if m else 0
+    return value * HOURS[m[2]] if value else None
+
+
+MISSING = object()
+
+
+def truthy(value) -> bool:
+    """As JavaScript sees it, for the values JSON can hold."""
+    return value is not MISSING and value not in (None, False, 0, "")
 
 
 def gemini_system_files():
@@ -254,26 +280,44 @@ def gemini():
     names = ("general", "sessionRetention", "maxAge")
     system, defaults = (Settings(p) for p in gemini_system_files())
     s = Settings(path)
-    rule = s.section(*names[:-1])
-    company = system if system.section(*names[:-1]) else defaults if defaults.section(*names[:-1]) else None
-    if company is system or (company and "maxAge" not in rule):
-        return "note", f"how long conversations are kept is set for this whole computer, in {company.shown}. Left alone", None
-    rule = {**defaults.section(*names[:-1]), **rule}
+    own = s.section(*names[:-1])
+    if system.section(*names[:-1]):
+        return "note", f"how long conversations are kept is set for this whole computer, in {system.shown}. Left alone", None
+    # Gemini CLI skips system-defaults.json unless its owner and permissions pass a check of its own,
+    # so the person's settings are judged both ways, and changed only when both agree (#203).
+    found = judge(s, own, names)
+    if defaults.section(*names[:-1]) and judge(s, {**defaults.section(*names[:-1]), **own}, names) != found:
+        return "note", f"how long conversations are kept depends on {defaults.shown}, which Gemini CLI may or may not read. Left alone", None
+    return found
+
+
+def judge(s, rule, names):
+    """What Gemini CLI 0.68.0 does with this rule (validateRetentionConfig), and what to do about it."""
     if any(isinstance(v, str) and "$" in v for v in rule.values()):
         return "note", f"general.sessionRetention in {s.shown} uses a variable, so it can't be judged here. Left alone", None
-    count, age, enabled = rule.get("maxCount"), rule.get("maxAge", "30d"), rule.get("enabled", True)
-    if type(enabled) is not bool or not (count is None or type(count) in (int, float)) or age == "":
+    enabled, age, count = rule.get("enabled", True), rule.get("maxAge", "30d"), rule.get("maxCount", MISSING)
+    if type(enabled) is not bool or not (count in (MISSING, None) or type(count) in (int, float)):
         return "note", f"general.sessionRetention in {s.shown} holds a value this can't judge. Left alone", None
-    # Gemini CLI deletes nothing at all when deletion is off, the count is below 1, it can't read the
-    # period, or the period is shorter than minRetention (a day, if that is missing or unreadable).
-    if not enabled or (count is not None and count < 1):
-        return "ok", "keeps every conversation (automatic deletion is off)", None
-    if not hours(age):
-        return "ok", f"keeps every conversation: Gemini CLI can't read its period, {age!r}, which turns deletion off", None
-    least = rule.get("minRetention")
-    if hours(age) < (hours(least) or 24):
-        return "ok", f"keeps every conversation: its {age} period is shorter than the {least or '1d'} minimum, which turns deletion off", None
-    also = f"{ALSO} the newest {count}, which can delete sooner" if count is not None else ""
+    # Gemini CLI deletes nothing at all when deletion is off, it can't read the period, the period is
+    # shorter than minRetention (a day, if that is missing or unreadable), the count is below 1 (null
+    # included), or there is neither a period nor a count.
+    off = "keeps every conversation"
+    if not enabled:
+        return "ok", f"{off} (automatic deletion is off)", None
+    if truthy(age):
+        if not hours(age):
+            return "ok", f"{off}: Gemini CLI can't read its period, {age!r}, which turns deletion off", None
+        least = rule.get("minRetention")
+        if hours(age) < (hours(least) or 24):
+            return "ok", f"{off}: its {age} period is shorter than the {least or '1d'} minimum, which turns deletion off", None
+    if count is not MISSING and (count is None or count < 1):
+        return "ok", f"{off} (a maxCount below 1 turns deletion off)", None
+    if not truthy(age):
+        if count is MISSING:
+            return "ok", f"{off} (with neither a period nor a count, deletion is off)", None
+        # A period would add a second way to delete, where only the count deletes now.
+        return "note", f"deletes by count only, keeping the newest {count}. Left alone", None
+    also = f"{ALSO} the newest {count}, which can delete sooner" if count is not MISSING else ""
     if "maxAge" not in rule:
         # The whole rule, when there is none: Gemini CLI reads `enabled` from the same place.
         what = (s, names, f"{DAYS}d") if rule else (s, names[:-1], {"enabled": True, "maxAge": f"{DAYS}d"})

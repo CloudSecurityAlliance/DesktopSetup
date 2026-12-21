@@ -184,7 +184,7 @@ def what_it_cannot_read_it_leaves(tools):
             expect(path.read_bytes() == raw, f"{raw!r} was changed")
     # Not a group of settings: a problem. A value of a kind Gemini CLI reads its own way: left alone.
     for rule, kind in ((1, "problem"), ([], "problem"), ({"enabled": "no"}, "note"), ({"maxCount": "9"}, "note"),
-                       ({"maxAge": ""}, "note")):
+                       ({"maxAge": "", "maxCount": 5}, "note"), ({"maxAge": 0, "maxCount": 1}, "note")):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule} if rule != 1 else 1})
             before = path.read_bytes()
@@ -272,26 +272,26 @@ sys.exit(tool["main"](["apply"]))
         expect(not list((h.root / "tmp").iterdir()), "the copy was left behind after a good write")
 
 
-def a_failed_new_file_removes_only_itself(tools):
-    """Making the file fails partway, and meanwhile a client saves its own under that name: that stays."""
+def a_new_file_never_replaces_one_made_meanwhile(tools):
+    """A client saves its own settings while this is making the file: the client's stays."""
     taken = """
 import os, runpy, sys
 tool = runpy.run_path(sys.argv[1])
-def fill(f, content):
-    path = os.path.join(os.environ["HOME"], ".claude", "settings.json")
-    with open(path + ".client", "w") as other:
+real = os.link
+def link(src, dst):
+    with open(dst, "w") as other:
         other.write("the client's own")
-    os.replace(path + ".client", path)
-    raise OSError(5, "Input/output error")
-tool["main"].__globals__["fill"] = fill
+    return real(src, dst)
+os.link = link
 sys.exit(tool["main"](["apply"]))
 """
     with Home(tools, ("claude",)) as h:
         (h.root / ".claude").mkdir()
         done = subprocess.run([sys.executable, "-I", "-c", taken, str(h.root / TOOL)], env=h.env(), capture_output=True,
                               text=True, timeout=60)
-        expect("can't be made" in done.stdout and (h.root / CLAUDE).read_text() == "the client's own",
-               f"the client's file was removed: {done.stdout}{done.stderr[-300:]}")
+        expect("made by something else" in done.stdout and (h.root / CLAUDE).read_text() == "the client's own",
+               f"the client's file was replaced: {done.stdout}{done.stderr[-300:]}")
+        expect(os.listdir(h.root / ".claude") == ["settings.json"], f"left behind: {os.listdir(h.root / '.claude')}")
 
 
 def what_is_not_a_file_or_not_writable_is_left(tools):
@@ -336,7 +336,8 @@ def a_minimum_that_turns_deletion_off_is_left(tools):
     # shorter than the minimum (a padded one too, and a day when that is missing or unreadable).
     for rule in ({"minRetention": "180d"}, {"minRetention": "8w", "maxAge": "2w"}, {"maxAge": "12h"}, {"maxCount": 0},
                  {"minRetention": "0000000060d"}, {"maxAge": "0d"}, {"maxAge": 90}, {"maxAge": "90 days"},
-                 {"maxAge": "12h", "minRetention": "soon"}):
+                 {"maxAge": "12h", "minRetention": "soon"}, {"maxAge": ""}, {"maxCount": None},
+                 {"maxAge": "1000000000000000h", "minRetention": "2000000000000000h", "maxCount": 5}):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule}})
             before = path.read_bytes()
@@ -345,12 +346,14 @@ def a_minimum_that_turns_deletion_off_is_left(tools):
             expect(out["Gemini CLI"][0] == "ok" and "every" in out["Gemini CLI"][1], f"{rule}: {out}")
             expect(path.read_bytes() == before, f"{rule} was changed")
     with Home(tools, ("gemini",)) as h:
-        # The defaults' minimum counts as well: with it, the person's 7 days turn deletion off.
-        h.write("system/system-defaults.json", {"general": {"sessionRetention": {"minRetention": "60d"}}})
-        path = h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "7d"}}})
-        before = path.read_bytes()
-        _, out = h.tool("apply", "--raise", "gemini")
-        expect(out["Gemini CLI"][0] == "ok" and path.read_bytes() == before, f"the defaults' minimum: {out}")
+        # Gemini CLI may or may not read the defaults, so where they decide it, nothing is changed.
+        for defaults, own in (({"minRetention": "60d"}, {"maxAge": "7d"}), ({"minRetention": "1h"}, {"maxAge": "12h"})):
+            h.write("system/system-defaults.json", {"general": {"sessionRetention": defaults}})
+            path = h.write(GEMINI, {"general": {"sessionRetention": own}})
+            before = path.read_bytes()
+            _, out = h.tool("apply", "--raise", "gemini")
+            expect(out["Gemini CLI"][0] == "note" and path.read_bytes() == before, f"{defaults} and {own}: {out}")
+        (h.root / "system/system-defaults.json").unlink()
         h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "9" * 5000 + "d"}}})
         _, out = h.tool("plan")
         expect(out["Gemini CLI"][0] == "ok" and "keeps conversations for 999" in out["Gemini CLI"][1],
@@ -434,7 +437,7 @@ def the_step_never_ends_the_run(tools):
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
-         what_is_not_a_file_or_not_writable_is_left, a_failed_new_file_removes_only_itself, what_an_organization_set_is_left,
+         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -445,25 +448,11 @@ BREAKS = [
     (TOOL, "if days < DAYS:", "if days != DAYS:"),
     (TOOL, "if hours(age) < DAYS * 24:", "if hours(age) < DAYS:"),
     (TOOL, 'os.environ.get("GEMINI_CLI_HOME") or ', ""),
-    (TOOL, 'if company is system or (company and "maxAge" not in rule):', "if company is system:"),
-    (TOOL, 'if company is system or (company and "maxAge" not in rule):', "if company:"),
-    (TOOL, 'if company is system or (company and "maxAge" not in rule):', 'if company and "maxAge" not in rule:'),
     (TOOL, 'isinstance(v, str) and "$" in v', "False"),
-    (TOOL, "or (count is not None and count < 1):", "or False:"),
-    (TOOL, 'if hours(age) < (hours(least) or 24):', 'if False:'),
-    (TOOL, 'if hours(age) < (hours(least) or 24):', 'if hours(age) < (hours(least) or 0):'),
-    (TOOL, 'digits = m[1].lstrip("0") if m else ""', 'digits = m[1] if m and len(m[1]) < 10 else ""'),
-    (TOOL, 'if len(digits) <= 15 else math.inf', 'if len(digits) <= 15 else 0'),
-    (TOOL, 'or age == "":', ':'),
     (TOOL, 'type(enabled) is not bool or ', ''),
-    (TOOL, '    if not hours(age):\n        return "ok"', '    if False:\n        return "ok"'),
     (TOOL, '        except Damaged as e:\n            kind, text = "problem", f"{e}"\n', ''),
-    (TOOL, '                    gone(copy)\n                    raise\n                gone(copy)\n', '                    raise\n'),
-    (TOOL, 'if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino):', 'if True:'),
     (TOOL, 'getattr(os, "O_NONBLOCK", 0)', '0'),
-    (TOOL, "                    fill(f, self.raw)\n", ""),
     (TOOL, 'if not stat.S_ISREG(os.fstat(fd).st_mode):', 'if False:'),
-    (TOOL, 'os.O_EXCL | BINARY, 0o600)', 'os.O_EXCL | BINARY, 0o644)'),
     (TOOL, 'mkstemp(prefix="csa-history-before-", suffix=".json")', 'mkstemp(prefix="csa-history-before-", suffix=".json", dir=os.path.dirname(self.path))'),
     (TOOL, "except (ValueError, ArithmeticError, RecursionError):", "except (ValueError, RecursionError):"),
     (TOOL, " + text[text.find(ALSO):] * (ALSO in text)", ""),
@@ -481,6 +470,19 @@ BREAKS = [
     ("macos-update.sh", 'read -r -p "Raise $client to 90 days? [y/N] " reply || reply=""', 'read -r -p "Raise $client to 90 days? [y/N] " reply'),
     ("macos-update.sh", 'out="$(csa_history_tool apply)" || rc=$?', 'out="$(csa_history_tool apply)"'),
     ("macos-ai-tools.sh", 'out="$(csa_history_tool plan)" || true', 'out="$(csa_history_tool apply)" || true'),
+    (TOOL, 'if system.section(*names[:-1]):', 'if False:'),
+    (TOOL, 'judge(s, {**defaults.section(*names[:-1]), **own}, names) != found', 'False'),
+    (TOOL, 'if count is not MISSING and (count is None or count < 1):', 'if count is not MISSING and count < 1:'),
+    (TOOL, '(hours(least) or 24)', '(hours(least) or 0)'),
+    (TOOL, 'value = float(m[1]) if m else 0', 'value = float(m[1]) if m and len(m[1]) < 10 else 0'),
+    (TOOL, 'value not in (None, False, 0, "")', 'value not in (None, False)'),
+    (TOOL, '        if not hours(age):\n            return "ok"', '        if False:\n            return "ok"'),
+    (TOOL, '                    fill(f, self.raw)\n', '                    pass\n'),
+    (TOOL, 'kept, copy = copy, None', 'kept = copy'),
+    (TOOL, '            if copy:\n                gone(copy)', '            if False:\n                gone(copy)'),
+    (TOOL, 'os.link(temp, self.path)', 'os.replace(temp, self.path)'),
+    (TOOL, '            if temp:\n                gone(temp)', '            if False:\n                gone(temp)'),
+    (TOOL, '        if count is MISSING:\n', '        if True:\n'),
 ]
 
 
@@ -506,6 +508,11 @@ def main() -> int:
         name, old, new = brk
         if tools[name].count(old) != 1:
             return f"FAIL {name}: {tools[name].count(old)} places hold {old!r}"
+        if name.endswith(".py"):
+            try:
+                compile(tools[name].replace(old, new), name, "exec")
+            except SyntaxError:  # every case would fail for that alone, and prove nothing
+                return f"FAIL {name}: {old!r} becoming {new!r} is not Python"
         if not problems({**tools, name: tools[name].replace(old, new)}):
             return f"FAIL {name}: no case notices {old!r} becoming {new!r}"
         return None

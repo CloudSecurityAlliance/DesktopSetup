@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T21:34Z"
+SCRIPT_VERSION="2026-12-21T23:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -3616,7 +3616,7 @@ setup_history_retention() {
   info "Keeping AI conversation history for at least 90 days"
   out="$(csa_history_tool apply)" || rc=$?
   if [[ -z "$out" && "$rc" != "0" ]]; then
-    warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub). Nothing was changed."
+    warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub)."
     return 0
   fi
   while IFS=$'\t' read -r kind client text; do

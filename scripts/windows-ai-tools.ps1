@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:34Z"
+$ScriptVersion = "2026-12-21T23:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2920,7 +2920,7 @@ function Setup-HistoryRetention {
     Write-Info "Keeping AI conversation history for at least 90 days"
     $rows = Invoke-CsaHistoryTool @('apply')
     if ($null -eq $rows) {
-        Write-Warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub). Nothing was changed."
+        Write-Warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub)."
         return
     }
     foreach ($row in $rows) {
