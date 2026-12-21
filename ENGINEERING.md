@@ -801,12 +801,18 @@ implementation. It is one file because Windows PowerShell 5.1's `ConvertTo-Json`
 with someone's settings: it cuts nesting off at two levels by default and reformats the rest.
 
 - **90 days is a floor, not a value.** Missing is set; longer, or deletion turned off, is left alone.
-- **A shorter value is somebody's choice.** It is raised only after a yes from a person, so a run with
-  `NONINTERACTIVE` set leaves it and says so, although `confirm` would answer yes.
-- **A settings file that isn't plain JSON is left alone.** Gemini CLI allows comments, and rewriting
-  the file would drop them.
-- **Only the current Claude Code profile is covered**, the one `CLAUDE_CONFIG_DIR` names. Managed and
-  project settings can still override it.
+- **A shorter value is somebody's choice.** It is raised only after a typed yes, so the step doesn't use
+  `confirm` / `Confirm-Step`, where Enter and `NONINTERACTIVE` both mean yes.
+- **What Gemini CLI's system files say is left alone.** The user's own file outranks
+  `system-defaults.json`, so writing 90 days there would shorten an organization's longer period, or
+  turn deletion back on.
+- **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
+  them), a number a float can't hold, a hard link. On Windows the swap uses `ReplaceFileW`, which keeps
+  the file's own permissions; `os.replace` would not.
+- **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
+  Claude Code's managed and project settings can still override it, and the step doesn't look.
+- **Accepted:** an edit by another program in the instant between the last look at the file and the swap
+  is lost.
 
 Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 

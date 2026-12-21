@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:13Z"
+$ScriptVersion = "2026-12-21T21:34Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1604,10 +1604,17 @@ function Show-Summary {
 # Runs the tool and returns one object per line it printed, or $null when it can't be run.
 function Invoke-CsaHistoryTool {
     param([string[]]$ToolArgs)
-    if (-not (Has-Command uv)) { return $null }
-    $found = Invoke-NativeCapture { uv python find ">=3.9" }
-    if ($found.ExitCode -ne 0 -or -not $found.Output) { return $null }
-    $python = ($found.Output -split "`r?`n")[-1].Trim()
+    $python = $null
+    if (Has-Command uv) {
+        $found = Invoke-NativeCapture { uv python find ">=3.9" }
+        if ($found.ExitCode -eq 0 -and $found.Output) { $python = ($found.Output -split "`r?`n")[-1].Trim() }
+    }
+    if (-not $python) {
+        # A python.exe under WindowsApps may only open the Microsoft Store, so it is not tried.
+        $python = Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1 -ExpandProperty Source
+    }
+    if (-not $python) { return $null }
     $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
     try {
         Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
@@ -1627,6 +1634,7 @@ function Invoke-CsaHistoryTool {
 
 function Show-CsaHistoryPreview {
     $rows = Invoke-CsaHistoryTool @('plan')      # not in @(...): the list would be nested in another
+    if (-not $rows) { Write-Host "                       what each client does now couldn't be checked, or none is installed yet" }
     foreach ($row in $rows) {
         if ($row) { Write-Host "                       $($row.Client): $($row.Text)" }
     }
@@ -1648,10 +1656,16 @@ function Setup-HistoryRetention {
     }
     foreach ($row in @($rows | Where-Object { $_.Kind -eq 'short' })) {
         $name = if ($row.Client -eq 'Claude Code') { 'claude' } else { 'gemini' }
-        # Confirm-Step answers yes by itself when nobody is there, and that is not this person's yes.
-        if ($env:NONINTERACTIVE -eq '1') {
+        # Not Confirm-Step: there Enter is a yes, and so is nobody being there. This was somebody's choice.
+        if ($env:NONINTERACTIVE) {
             Write-Host "  Left as it is. Run this again in a terminal to be asked about raising it."
-        } elseif (Confirm-Step "Raise $($row.Client) to 90 days?") {
+            continue
+        }
+        $question = "Raise $($row.Client) to 90 days? [y/N]"
+        Write-CsaLog $question 'prompt'
+        $reply = Read-Host $question
+        Write-CsaLog "answered: '$reply'" 'prompt'
+        if ($reply -match '^[Yy]') {
             $raised = Invoke-CsaHistoryTool @('apply', '--raise', $name)
             if ($null -ne $raised -and $raised.Count -gt 0 -and $raised[0].Kind -eq 'done') {
                 Write-Success "$($raised[0].Client) $($raised[0].Text)"

@@ -68,16 +68,17 @@ does now.
 | Client | What a run does |
 |---|---|
 | Claude Code | sets `cleanupPeriodDays` to 90 in `~/.claude/settings.json` (or your `CLAUDE_CONFIG_DIR`) |
-| Gemini CLI | sets `general.sessionRetention.maxAge` to `90d` in `~/.gemini/settings.json` |
+| Gemini CLI | sets `general.sessionRetention.maxAge` to `90d` in `~/.gemini/settings.json` (or under your `GEMINI_CLI_HOME`) |
 | Codex | nothing: it has no such setting, and isn't known to delete sessions by age |
 | Antigravity CLI | nothing: it has no such setting, and is reported to keep only its 500 newest conversations, so 90 days can't be promised |
 
-A longer period, or automatic deletion turned off, is left alone. If you chose a shorter one, you are
-asked before it is raised.
+A longer period, automatic deletion turned off, or a period set for the whole computer is left alone. If
+you chose a shorter one, you are asked before it is raised, and pressing Enter leaves it. Settings your
+organization manages, or a project's own, can still set a different period for Claude Code.
 
 **The privacy side:** these are full transcripts, stored unencrypted on your computer, and they can hold
 anything you pasted or the AI read. If you work with material that shouldn't stay that long, set a
-shorter period in the same place and answer no when a run asks. Every run will ask again.
+shorter period in the same place. Every run will ask about it again; press Enter to keep it.
 
 ### Sign in to the CSA servers
 

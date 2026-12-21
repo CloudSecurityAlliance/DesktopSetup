@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T21:13Z"
+SCRIPT_VERSION="2026-12-21T21:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -3601,6 +3601,9 @@ csa_history_tool() {
 csa_history_preview() {
   local out="" kind client text
   out="$(csa_history_tool plan)" || true
+  if [[ -z "$out" ]]; then
+    echo "                       what each client does now couldn't be checked, or none is installed yet"
+  fi
   while IFS=$'\t' read -r kind client text; do
     if [[ -n "$text" ]]; then
       echo "                       $client: $text"
@@ -3609,7 +3612,7 @@ csa_history_preview() {
 }
 
 setup_history_retention() {
-  local out="" rc=0 kind client text name short_claude="" short_gemini=""
+  local out="" rc=0 kind client text name reply short_claude="" short_gemini=""
   info "Keeping AI conversation history for at least 90 days"
   out="$(csa_history_tool apply)" || rc=$?
   if [[ -z "$out" && "$rc" != "0" ]]; then
@@ -3630,10 +3633,14 @@ setup_history_retention() {
     if [[ -z "$text" ]]; then
       continue
     fi
-    # confirm() answers yes by itself when nobody is there, and that is not this person's yes.
+    # Not confirm(): there Enter is a yes, and so is nobody being there. This was somebody's choice.
     if [[ -n "${NONINTERACTIVE-}" ]]; then
       echo "  Left as it is. Run this again in a terminal to be asked about raising it."
-    elif confirm "Raise $client to 90 days?"; then
+      continue
+    fi
+    reply=""
+    read -r -p "Raise $client to 90 days? [y/N] " reply || reply=""
+    if [[ "$reply" == [Yy]* ]]; then
       out="$(csa_history_tool apply --raise "$name")" || true
       IFS=$'\t' read -r kind client text <<< "$out" || true
       if [[ "$kind" == "done" ]]; then

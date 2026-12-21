@@ -7,8 +7,9 @@ The installers on macOS and Windows fetch and run this file, so both do the same
     csa-history-retention.py apply                 set 90 days where nothing is set
     csa-history-retention.py apply --raise NAME    raise a shorter period too, for claude or gemini
 
-A value somebody chose is never changed without --raise, and never made shorter. A settings file that
-can't be read as plain JSON (Gemini CLI allows comments) is left alone, and said.
+A value somebody chose is never changed without --raise, and never made shorter. That includes one an
+organization set for everybody on the computer. A settings file that can't be read as plain JSON
+(Gemini CLI allows comments), or can't be written back exactly, is left alone, and said.
 
 Each output line is KIND, a tab, the client, a tab, and a sentence. KIND is `set` (nothing is set, so
 apply sets it), `short` (somebody chose less than 90 days), `done`, `ok`, `note`, or `problem`.
@@ -23,9 +24,13 @@ import shutil
 import stat
 import sys
 import tempfile
+from decimal import Decimal
 
 DAYS = 90
 HOURS = {"h": 1, "d": 24, "w": 24 * 7, "m": 24 * 30}     # Gemini CLI's own units; m is a month
+
+
+ALSO = ". It also keeps only"
 
 
 class Unusable(Exception):
@@ -48,11 +53,33 @@ def constant(name):
     raise ValueError(f"{name} is not JSON")
 
 
+def number(text):
+    value = float(text)
+    if Decimal(repr(value)) != Decimal(text):         # 1e400, or more digits than a float holds
+        raise ValueError(f"{text} can't be written back exactly")
+    return value
+
+
 def parse(text: str):
-    data = json.loads(text, object_pairs_hook=unique, parse_constant=constant)
+    data = json.loads(text, object_pairs_hook=unique, parse_constant=constant, parse_float=number)
+    json.dumps(data, ensure_ascii=False).encode("utf-8")      # half a character can't be written
     if not isinstance(data, dict):
         raise ValueError("it is not a JSON object")
     return data
+
+
+def replace(new: str, old: str) -> None:
+    """Put `new` in the place of `old`. On Windows os.replace would leave the folder's permissions on
+    the file and lose the file's own; ReplaceFileW keeps them."""
+    if os.name != "nt" or not os.path.exists(old):
+        os.replace(new, old)
+        return
+    import ctypes
+    swap = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    swap.argtypes = [ctypes.c_wchar_p] * 3 + [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    swap.restype = ctypes.c_int
+    if not swap(old, new, None, 0, None, None):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 class Settings:
@@ -75,7 +102,7 @@ class Settings:
             text = self.raw.decode("utf-8-sig")
             self.data = parse(text) if text.strip() else {}
         except (ValueError, RecursionError):
-            raise Unusable(f"{self.shown} is not plain JSON, or has a mistake in it")
+            raise Unusable(f"{self.shown} is not plain JSON, or holds something that can't be written back exactly")
 
     def section(self, *names: str) -> dict:
         here = self.data
@@ -112,10 +139,13 @@ class Settings:
                 f.flush()
                 os.fsync(f.fileno())
             if self.raw is not None:
-                os.chmod(temp, stat.S_IMODE(os.stat(self.path).st_mode))
+                old_file = os.stat(self.path)
+                if old_file.st_nlink > 1:
+                    raise Unusable(f"{self.shown} is hard-linked to another file, and changing it here would part them")
+                os.chmod(temp, stat.S_IMODE(old_file.st_mode))
             if self.now() != self.raw:
                 raise Unusable(f"{self.shown} changed while this ran, so run it again")
-            os.replace(temp, self.path)
+            replace(temp, self.path)
             temp = None
         except OSError as e:
             raise Unusable(f"{self.shown} can't be written ({e.strerror})")
@@ -142,33 +172,53 @@ def claude():
     if names[0] not in s.data:
         return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days", (s, names, DAYS)
     days = s.data[names[0]]
-    if isinstance(days, bool) or not isinstance(days, (int, float)) or days < 1:
-        return "problem", f"cleanupPeriodDays in {s.shown} is not a number of days", None
+    if isinstance(days, bool) or not isinstance(days, (int, float)) or days < 1 or days != int(days):
+        return "problem", f"cleanupPeriodDays in {s.shown} is not a whole number of days, 1 or more", None
     if days < DAYS:
         return "short", f"set to delete conversations after {days:g} days, in {s.shown}", (s, names, DAYS)
     return "ok", f"keeps conversations for {days:g} days", None
 
 
+def hours(period):
+    """A Gemini CLI period such as 90d in hours, or None when it isn't one."""
+    m = re.fullmatch(r"([0-9]+)([hdwm])", period) if isinstance(period, str) else None
+    return int(m[1]) * HOURS[m[2]] if m and int(m[1]) else None
+
+
+def gemini_system_files():
+    """What an organization can set for everybody. The user's own file outranks the second one."""
+    folder = {"darwin": "/Library/Application Support/GeminiCli",
+              "win32": r"C:\ProgramData\gemini-cli"}.get(sys.platform, "/etc/gemini-cli")
+    settings = os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or os.path.join(folder, "settings.json")
+    return settings, (os.environ.get("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")
+                      or os.path.join(os.path.dirname(settings), "system-defaults.json"))
+
+
 def gemini():
-    path = os.path.join(os.path.expanduser("~"), ".gemini", "settings.json")
+    path = os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"), ".gemini", "settings.json")
     if not (shutil.which("gemini") or os.path.exists(path)):
         return None
-    s = Settings(path)
     names = ("general", "sessionRetention", "maxAge")
+    for system in gemini_system_files():
+        if Settings(system).section(*names[:-1]):
+            return "note", f"how long conversations are kept is set for this whole computer, in {system}. Left alone", None
+    s = Settings(path)
     rule = s.section(*names[:-1])
     if rule.get("enabled") is False:
         return "ok", "keeps every conversation (automatic deletion is off)", None
     count = rule.get("maxCount")
-    also = f". It also keeps only the newest {count}, which can delete sooner" if count is not None else ""
+    also = f"{ALSO} the newest {count}, which can delete sooner" if count is not None else ""
+    age = rule.get("maxAge", "30d")
+    if hours(rule.get("minRetention")) and hours(age) and hours(rule["minRetention"]) > hours(age):
+        # Gemini CLI finds the two at odds, and then deletes nothing at all.
+        return "ok", f"keeps every conversation: its minRetention is longer than its {age} period, which turns deletion off", None
     if "maxAge" not in rule:
         # The whole rule, when there is none: Gemini CLI reads `enabled` from the same place.
         what = (s, names, f"{DAYS}d") if rule else (s, names[:-1], {"enabled": True, "maxAge": f"{DAYS}d"})
         return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", what
-    age = rule["maxAge"]
-    m = re.fullmatch(r"([0-9]+)([dhwm])", age) if isinstance(age, str) else None
-    if not m or int(m[1]) == 0:
+    if not hours(age):
         return "problem", f"general.sessionRetention.maxAge in {s.shown} is not a period such as {DAYS}d", None
-    if int(m[1]) * HOURS[m[2]] < DAYS * 24:
+    if hours(age) < DAYS * 24:
         return "short", f"set to delete conversations after {age}, in {s.shown}{also}", (s, names, f"{DAYS}d")
     return "note" if also else "ok", f"keeps conversations for {age}{also}", None
 
@@ -206,7 +256,7 @@ def main(argv: list) -> int:
             if change and argv[0] == "apply" and (kind == "set" or raised):
                 settings, names, value = change
                 settings.put(names, value)
-                kind, text = "done", f"now keeps conversations for {DAYS} days ({settings.shown})"
+                kind, text = "done", f"now keeps conversations for {DAYS} days ({settings.shown})" + text[text.find(ALSO):] * (ALSO in text)
         except Unusable as e:
             kind, text = "problem", f"{e}. Nothing was changed"
         failed = failed or kind == "problem"
