@@ -6029,14 +6029,14 @@ _AI, _UP, _PL = MAC_ENTRY
 WIRING_MUTATIONS = [
     ("wiring_preview_rows_under_internal_mcp_servers", "print the rows without the plan's indent",
      '      row) echo "                       $text" ;;', '      row) echo "$text" ;;', MAC_ENTRY),
-    ("wiring_preview_rows_under_internal_mcp_servers", "call the preview after the last row (-ai-tools)",
+    ("wiring_preview_rows_under_internal_mcp_servers", "call the preview after the last row (-ai-tools, -update)",
      '  csa_registrations_preview\n  echo "                       ' + EACH_PRINTS + '"',
-     '  echo "                       ' + EACH_PRINTS + '"\n  csa_registrations_preview', (_AI,)),
+     '  echo "                       ' + EACH_PRINTS + '"\n  csa_registrations_preview', (_AI, _UP)),
     ("wiring_preview_rows_under_internal_mcp_servers",
-     "call the preview after the last row (-update, -plugins)",
+     "call the preview after the last row (-plugins)",
      '    csa_registrations_preview\n    echo "                       ' + EACH_PRINTS + '"',
      '    echo "                       ' + EACH_PRINTS + '"\n    csa_registrations_preview',
-     (_UP, _PL)),
+     (_PL,)),
     ("wiring_repair_uses_the_previewed_plan", "drop the repair from setup_csa_internal_tools",
      "  # Behind the same gate and after every setup above: the plan's registration "
      "repairs.\n  repair_csa_registrations\n", "", MAC_ENTRY),
