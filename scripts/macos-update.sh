@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:57Z"
+SCRIPT_VERSION="2026-12-21T21:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -655,24 +655,29 @@ preflight() {
 # this one fails (#82). Prints the plan's rows for that, and sets CSA_BREW_TAKEOVER, without which
 # repair_brew_access does nothing: so call it directly, not inside $(...). Only /opt/homebrew is ever
 # taken over, because nothing but Homebrew lives there. /usr/local, on an Intel Mac, also holds other
-# vendors' files.
+# vendors' files. Set here too, so that one from the environment is never taken for the plan's.
+CSA_BREW_TAKEOVER=""
 brew_access_plan() {
-  local dir=/opt/homebrew repo owner
+  local dir=/opt/homebrew repo owner part blocked=""
   CSA_BREW_TAKEOVER=""
   if ! has_command brew; then return 0; fi
   repo="$(brew --repository 2>/dev/null)" || return 0
-  if [[ -z "$repo" || -w "$repo" || -O "$repo" ]]; then return 0; fi
+  # The two folders `brew update` itself refuses to start without.
+  for part in "$repo" "$(brew --cellar 2>/dev/null)"; do
+    if [[ -z "$blocked" && -d "$part" && ! -w "$part" && ! -O "$part" ]]; then blocked="$part"; fi
+  done
+  if [[ -z "$blocked" ]]; then return 0; fi
   # shellcheck disable=SC2012  # one folder, and `stat` differs between macOS and Linux
-  owner="$(ls -ld "$repo/" 2>/dev/null | awk '{print $3}')" || owner=""
+  owner="$(ls -ld "$blocked/" 2>/dev/null | awk '{print $3}')" || owner=""
   owner="${owner:-another account}"
   if [[ "$repo" != "$dir" || -L "$dir" ]]; then
-    echo "                      it belongs to $owner and this account can't write to it, so installing with it will fail."
-    echo "                      Not changed here, because $repo is not the usual place: \`brew doctor\` says what to do"
+    echo "                      $blocked belongs to $owner and this account can't write to it, so installing will fail."
+    echo "                      This script leaves that alone: \`brew doctor\` says what to do"
     return 0
   fi
   CSA_BREW_TAKEOVER="$owner"
-  echo "                      it belongs to $owner and this account can't write to it, so this runs first:"
-  echo "                        sudo chown -R $(id -un) $dir"
+  echo "                      $blocked belongs to $owner and this account can't write to it, so this runs first:"
+  echo "                        sudo chown -Rx $(id -un) $dir"
   echo "                      It asks for your Mac password. Anyone else who uses this Homebrew can then no longer install or update with it"
 }
 
@@ -680,15 +685,16 @@ brew_access_plan() {
 # Homebrew step says for itself that it failed.
 repair_brew_access() {
   local dir=/opt/homebrew ask=()
-  if [[ -z "${CSA_BREW_TAKEOVER:-}" || -w "$dir" ]]; then return 0; fi
-  info "Making Homebrew writable for this account: sudo chown -R $(id -un) $dir"
+  if [[ -z "$CSA_BREW_TAKEOVER" ]]; then return 0; fi
+  info "Making Homebrew writable for this account: sudo chown -Rx $(id -un) $dir"
   if [[ -n "${NONINTERACTIVE-}" ]]; then ask=(-n); fi   # a prompt nobody answers would hang
-  # ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
-  if sudo ${ask[@]+"${ask[@]}"} chown -R "$(id -un)" "$dir" && [[ -w "$dir" ]]; then
+  # -x: not into another disk mounted in there. ${ask[@]+...}: bash 3.2 calls an empty array unbound under set -u.
+  if sudo ${ask[@]+"${ask[@]}"} chown -Rx "$(id -un)" "$dir" \
+      && [[ -w "$dir" && ( ! -d "$dir/Cellar" || -w "$dir/Cellar" ) ]]; then
     success "Homebrew is writable now"
     return 0
   fi
-  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -R $(id -un) $dir"
+  warn "This account still can't write to Homebrew, so installing or updating with it will fail. An administrator of this Mac can run: sudo chown -Rx $(id -un) $dir"
   return 0
 }
 

@@ -24,12 +24,17 @@ STEP = {"macos-ai-tools.sh": "install_homebrew", "macos-work-tools.sh": "install
         "macos-update.sh": "update_brew"}
 BASH = "/bin/bash"
 BREW = """#!/bin/sh
-if [ "$1" = --repository ]; then echo "$REPO"; else echo "brew $*" >> "$CALLS"; fi
+case "$1" in
+  --repository) echo "$REPO" ;;
+  --cellar) echo "$CELLAR" ;;
+  *) echo "brew $*" >> "$CALLS" ;;
+esac
 """
 SUDO = """#!/bin/sh
 echo "sudo $*" >> "$CALLS"
 case "$SUDO_DOES" in
   works) rm "$LINK"; ln -s "$MINE" "$LINK" ;;
+  half) rm "$LINK"; ln -s "$SEALED" "$LINK" ;;       # ours now, and still read-only inside
   nothing) ;;
   *) exit 1 ;;
 esac
@@ -51,7 +56,8 @@ def function(text: str, name: str) -> str:
     return m.group(0)
 
 
-def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LINK/usr", **env: str):
+def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LINK/usr",
+        cellar: str = "MINE/Cellar", **env: str):
     """(output, what brew and sudo were asked to do), with temporary paths as T. `home` stands for
     /opt/homebrew. A stop, or a non-zero exit, is a failure."""
     with tempfile.TemporaryDirectory(prefix="csa-brew-") as t:
@@ -60,7 +66,10 @@ def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LI
         for tool, body in (("brew", BREW), ("sudo", SUDO)):
             (root / "bin" / tool).write_text(body, encoding="utf-8")
             (root / "bin" / tool).chmod(0o755)
-        (root / "mine/usr").mkdir(parents=True)
+        (root / "mine/usr/Cellar").mkdir(parents=True)
+        (root / "mine/Cellar").mkdir()
+        (root / "sealed/usr/Cellar").mkdir(parents=True)
+        (root / "sealed/usr/Cellar").chmod(0o555)
         (root / "link").symlink_to("/")
         (root / "linked").symlink_to("/usr")
         (root / "calls").touch()
@@ -71,11 +80,13 @@ def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LI
         script = "\n".join([
             "set -euo pipefail", 'has_command() { command -v "$1" >/dev/null 2>&1; }',
             *(f"{f}() {{ printf '{f.upper()} %s\\n' \"$*\"; }}" for f in ("info", "warn", "success", "abort")),
+            *re.findall(r'^CSA_BREW_TAKEOVER=""$', text, re.M),
             *(function(text, f) for f in ("brew_access_plan", "repair_brew_access", STEP[name])), call, "echo AFTER"])
         expect(script.count("dir=/opt/homebrew") == 2, f"{name}: takes over something other than /opt/homebrew")
         script = script.replace("dir=/opt/homebrew", f"dir='{path(home)}'")
         full = {k: v for k, v in os.environ.items() if k not in ("NONINTERACTIVE", "CSA_BREW_TAKEOVER")}
-        full.update({"PATH": f"{root}/bin:/usr/bin:/bin", "REPO": path(repo), "MINE": f"{root}/mine",
+        full.update({"PATH": f"{root}/bin:/usr/bin:/bin", "REPO": path(repo), "CELLAR": path(cellar),
+                     "SEALED": f"{root}/sealed", "MINE": f"{root}/mine",
                      "LINK": f"{root}/link", "CALLS": str(root / "calls"), "SUDO_DOES": "works", **env})
         r = subprocess.run([BASH, "-c", script], env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=60)
@@ -87,7 +98,7 @@ def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LI
 USER = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
 
 
-CHOWN = f"chown -R {USER} T/link/usr"
+CHOWN = f"chown -Rx {USER} T/link/usr"      # -x: never into another disk mounted in there
 
 
 def the_plan_names_the_command_and_the_owner(texts: dict) -> None:
@@ -105,15 +116,17 @@ def it_is_handed_over_before_brew_is_used(texts: dict) -> None:
 
 def nothing_is_done_that_the_plan_did_not_say(texts: dict) -> None:
     for name, text in texts.items():
-        _, calls = run(name, text, STEP[name])
-        expect(calls[0] == "brew update", f"{name}: {calls}")
+        for env in ({}, {"CSA_BREW_TAKEOVER": "root"}):         # and the environment is not the plan
+            _, calls = run(name, text, STEP[name], **env)
+            expect(calls[0] == "brew update", f"{name}: {env}: {calls}")
 
 
 def anywhere_else_is_explained_and_left_alone(texts: dict) -> None:
     """An Intel Mac's /usr/local, a Homebrew cloned into some shared folder, /opt/homebrew as a link."""
     for name, text in texts.items():
-        for home, repo in (("MINE/none", "/usr"), ("LINKED", "LINKED")):
-            out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", home=home, repo=repo)
+        for home, repo, cellar in (("MINE/none", "/usr", "MINE/Cellar"), ("LINKED", "LINKED", "MINE/Cellar"),
+                                   ("MINE/none", "MINE/usr", "/usr")):       # only the Cellar is someone else's
+            out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", home=home, repo=repo, cellar=cellar)
             expect("brew doctor" in out and "chown" not in out and calls[0] == "brew update",
                    f"{name}: {home}: {out!r} {calls}")
 
@@ -126,7 +139,7 @@ def a_homebrew_of_ones_own_is_left_alone(texts: dict) -> None:
 
 def a_refusal_is_said_and_the_run_goes_on(texts: dict) -> None:
     for name, text in texts.items():
-        for does in ("fail", "nothing"):
+        for does in ("fail", "nothing", "half"):
             out, calls = run(name, text, f"brew_access_plan\n{STEP[name]}", SUDO_DOES=does)
             expect("WARN This account still can't write to Homebrew" in out and f"can run: sudo {CHOWN}" in out
                    and "SUCCESS" not in out and "brew update" in calls, f"{name}: {does}: {out!r} {calls}")
@@ -150,13 +163,20 @@ CASES = (the_plan_names_the_command_and_the_owner, it_is_handed_over_before_brew
 MUTATIONS = (
     (it_is_handed_over_before_brew_is_used, "the step of 710fcf9", re.compile(r"^ +repair_brew_access\n", re.M), ""),
     (nothing_is_done_that_the_plan_did_not_say, "act without the plan",
-     'if [[ -z "${CSA_BREW_TAKEOVER:-}" || -w', "if [[ -w"),
+     'if [[ -z "$CSA_BREW_TAKEOVER" ]]', "if false"),
+    (nothing_is_done_that_the_plan_did_not_say, "believe the environment",
+     re.compile(r'^CSA_BREW_TAKEOVER=""$', re.M), ": # gone"),
     (anywhere_else_is_explained_and_left_alone, "take it wherever it is",
      re.compile(r'if \[\[ "\$repo" != "\$dir" \|\| -L "\$dir" \]\]; then'), "if false; then"),
     (anywhere_else_is_explained_and_left_alone, "follow a link", ' || -L "$dir" ]]', " ]]"),
     (a_homebrew_of_ones_own_is_left_alone, "do not ask whether it is writable",
-     ' || -w "$repo" || -O "$repo" ]]', " ]]"),
-    (a_refusal_is_said_and_the_run_goes_on, "trust sudo's word", '"$dir" && [[ -w "$dir" ]]; then', '"$dir"; then'),
+     ' && ! -w "$part" && ! -O "$part" ]]', " ]]"),
+    (anywhere_else_is_explained_and_left_alone, "look at the repository only",
+     'for part in "$repo" "$(brew --cellar 2>/dev/null)"; do', 'for part in "$repo"; do'),
+    (a_refusal_is_said_and_the_run_goes_on, "trust sudo's word", re.compile(r'"\$dir" \\\n      && \[\[ -w.*?\]\]; then'), '"$dir"; then'),
+    (a_refusal_is_said_and_the_run_goes_on, "look at the top folder only",
+     ' && ( ! -d "$dir/Cellar" || -w "$dir/Cellar" ) ]]', " ]]"),
+    (the_plan_names_the_command_and_the_owner, "cross into other disks", "chown -Rx", "chown -R"),
     (a_refusal_is_said_and_the_run_goes_on, "stop when sudo is refused",
      re.compile(r'(  warn "This account still.*?\n)  return 0'), r"\1  return 1"),
     (nobody_is_asked_in_a_run_without_a_person, "ask anyway", "ask=(-n)", ":"),

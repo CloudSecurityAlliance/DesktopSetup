@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:57Z"
+$ScriptVersion = "2026-12-21T21:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -993,13 +993,13 @@ function Test-PythonStoreStub {
 function Get-CsaToolRepairs {
     if (-not (Has-Command uv)) { return }
     $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
-    if (-not $root -or -not (Test-Path -LiteralPath $root)) { return }
+    if (-not $root -or -not (Test-Path -LiteralPath $root -ErrorAction SilentlyContinue)) { return }
     foreach ($setupName in $CSA_INTERNAL_SETUPS) {
         $tool = $setupName -replace '-setup\.ps1$', ''
         $dir = Join-Path $root $tool
         $cfg = Join-Path $dir 'pyvenv.cfg'
-        if (-not (Test-Path -LiteralPath $cfg)) { continue }
-        # A file that can't be read is no reason to stop the plan.
+        # Not looked for first: a file that is missing or can't be read is an empty one, and is no
+        # reason to stop the plan or to skip what the other one says.
         $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
         $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
         $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')

@@ -40,8 +40,15 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         $ErrorActionPreference = 'Stop'          # as the scripts set it
         New-Tool 'csa-skilljar' '3.10.20'
         New-Tool 'csa-zendesk' '3.10.20'
+        Mock Test-Path { Write-Error 'Access is denied' } -ParameterFilter { "$LiteralPath" -like '*csa-skilljar*' }
         Mock Get-Content { Write-Error 'Access is denied' } -ParameterFilter { "$LiteralPath" -like '*csa-skilljar*' }
         @(Get-CsaToolRepairs) | Should -Be 'csa-zendesk: it is Python 3.10'
+    }
+
+    It 'reads the source of a tool that has lost its pyvenv.cfg' {
+        New-Tool 'csa-zendesk' '3.10.20' -From 'directory = "C:/src/zendesk"'
+        Remove-Item -LiteralPath (Join-Path $script:Root 'csa-zendesk/pyvenv.cfg')
+        @(Get-CsaToolRepairs) | Should -Match '^csa-zendesk: it is pinned, or not from PyPI'
     }
 
     It 'lists nothing on a new machine' {
