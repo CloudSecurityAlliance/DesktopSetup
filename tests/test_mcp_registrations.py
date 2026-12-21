@@ -4949,19 +4949,23 @@ class Rig(object):
         # SIGINT back to its default: a suite run as a `&` job or under nohup inherits it ignored,
         # bash cannot undo an ignore it starts with, and a case's Ctrl-C would never land (final
         # review of fc9614d).
-        return subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
+        p = subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
                                 cwd=str(self.root), text=True, start_new_session=True,
                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        RIG_SESSIONS.add(p.pid)
+        return p
 
     def run(self, script, body, stdin="", env=None, timeout=60, path_first=(), **kw):
         p = self.start(script, body, env=env, path_first=path_first, **kw)
         try:
             out, err = p.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
+            stop_session(p)
             raise Failed(f"{script}: the shell run did not finish within {timeout}s")
+        except BaseException:  # Ctrl-C, or the case's own time limit: the run goes with it (#202)
+            stop_session(p)
+            raise
         return p.returncode, out, err
 
 
@@ -6178,32 +6182,67 @@ def on_case_alarm(signum, frame):
         raise CaseTimeout()
 
 
+# The session of every shell a Rig started. A process that leaves its group, or is orphaned when the
+# shell exits, still belongs to the shell's session, so this is how it is found (#202).
+RIG_SESSIONS = set()
+
+
+def session_of(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:  # gone, or not ours to ask about
+        return None
+
+
+def stop_session(p):
+    """Everything in this Rig shell's session, then its output."""
+    stop_all(lambda pids: {pid for pid in pids if session_of(pid) == p.pid})
+    try:
+        p.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for pipe in (p.stdin, p.stdout, p.stderr):
+            if pipe:
+                pipe.close()
+        p.wait(timeout=5)
+
+
 def stop_descendants():
-    """Kill every process this one started, and what those started, whatever group they are in. Each is
-    held still first, so that none can start another between the look and the kill."""
+    """Every process this one started, what those started, and everything in a Rig shell's session,
+    whatever group it is in and whoever its parent is now."""
+    stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=True)
+
+
+def stop_all(pick, descendants=False):
+    """Hold each process still first, so that none can start another between the look and the kill;
+    then kill them all, whatever happened in between, and wait until they are gone."""
     held = set()
-    for _ in range(50):
-        ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
-        out, _err = ps.communicate(timeout=10)
-        rows = [ln.split() for ln in out.splitlines()]
-        found = {os.getpid()}
-        while True:
-            more = {int(pid) for pid, parent, stat in rows
-                    if int(parent) in found and not stat.startswith("Z")} - found
-            if not more:
+    deadline = time.monotonic() + 10
+    try:
+        while time.monotonic() < deadline:
+            rows = [ln.split() for ln in subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,stat="], capture_output=True,
+                                                        text=True, timeout=5).stdout.splitlines()]
+            alive = {int(pid): int(parent) for pid, parent, stat in rows if not stat.startswith("Z")}
+            found = pick(alive)
+            if descendants:
+                mine = {os.getpid()}
+                while True:
+                    more = {pid for pid, parent in alive.items() if parent in mine} - mine
+                    if not more:
+                        break
+                    mine |= more
+                found |= mine
+            new = found - held - {os.getpid()}
+            if not new:
                 break
-            found |= more
-        new = found - held - {os.getpid(), ps.pid}
-        if not new:
-            break
-        for pid in new:
-            send(pid, signal.SIGSTOP)
-        held |= new
-    for pid in held:
-        send(pid, signal.SIGKILL)
+            for pid in new:
+                send(pid, signal.SIGSTOP)
+            held |= new
+    finally:
+        for pid in held:
+            send(pid, signal.SIGKILL)
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:  # until each is gone, or dead and waiting to be collected
-        out = subprocess.run(["/bin/ps", "-axo", "pid=,stat="], capture_output=True, text=True, timeout=10).stdout
+    while held and time.monotonic() < deadline:  # until each is gone, or dead and waiting to be collected
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,stat="], capture_output=True, text=True, timeout=5).stdout
         if not any(int(pid) in held and not stat.startswith("Z") for pid, stat in map(str.split, out.splitlines())):
             break
         time.sleep(0.05)
@@ -6338,9 +6377,9 @@ def stuck():
         rig = m.Rig(t)
         rig.run(m.MAC_ENTRY[0], '''
           set +e; trap '' PIPE
-          w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"
+          w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
                 while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
-          w child & set -m; w own-group & set +m; w shell
+          w child & set -m; w own-group & set +m; (set -m; w orphan &); w shell
         ''', env={"SEEN": sys.argv[2], "BUSY": str(rig.root) + "/busy"})
 
 m.CASES[:] = [stuck]
@@ -6360,21 +6399,26 @@ def leftovers_self_test():
                                env=dict(os.environ, CSA_TEST_CASE_TIMEOUT="3", TMPDIR=str(tmp)),
                                capture_output=True, text=True, timeout=60)
         finally:
-            pids = {p.name: int(p.read_text() or 0) for p in seen.iterdir()}
-            started, running = sorted(n for n, pid in pids.items() if pid), []
-            for name in started:
-                try:
-                    os.kill(pids[name], signal.SIGKILL)
+            seen_ids = {p.name: [int(x) for x in p.read_text().split()] for p in seen.iterdir()}
+            ids = {name: v for name, v in seen_ids.items() if len(v) == 2}      # process id, group id
+            started, running = sorted(ids), []
+            for name, (pid, _group) in ids.items():
+                ps = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                                    timeout=10).stdout
+                if t in ps:  # still one of the fixture's, not a later process that got its number
+                    os.kill(pid, signal.SIGKILL)
                     running.append(name)
-                except OSError:
-                    pass
             time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
         folders = os.listdir(tmp)
     said = "FAIL  stuck: did not finish within 3s" in r.stdout
-    if r.returncode == 1 and said and started == ["child", "own-group", "shell"] and not running and not folders:
+    groups = {name: group for name, (_pid, group) in ids.items()}
+    # What makes it a test: each started, as its own process, and two of them outside the shell's group.
+    shaped = (started == ["child", "orphan", "own-group", "shell"] and len({pid for pid, _ in ids.values()}) == 4
+              and groups["child"] == groups["shell"] != groups["own-group"] and groups["orphan"] != groups["shell"])
+    if r.returncode == 1 and said and shaped and not running and not folders:
         print("  ok    a stopped case left no process and no folder")
         return True
-    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, started {started}, left {running} running and "
+    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, started {started} {ids}, left {running} running and "
           f"{len(folders)} folder(s)\n{r.stdout[-400:]}{r.stderr[-400:]}")
     return False
 

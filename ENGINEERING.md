@@ -641,7 +641,8 @@ Worth knowing individually:
   `cask|formula|npm`); on Windows `$CoreApps` and `$DevWingetApps`. Nothing changes a list
   after its declaration. Every rendering (menu, plan, install, summary, next steps) is checked
   one by one to be built from its list. No literal call to an install function is made anywhere
-  in either script, except the exact lines in `ALLOWED_INSTALLS`. No listed value appears on any
+  in either script, except the exact lines in `ALLOWED_INSTALLS`: a call is literal when any of its
+  arguments is something other than a variable (PowerShell's in any letter case). No listed value appears on any
   other code line, except the text of an `ALLOWED` entry. Every exception names its function,
   gives a reason, covers nothing else on its line, and must be there exactly once
   ([#198](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/198)). Matching is by whole
@@ -652,7 +653,8 @@ Worth knowing individually:
   (npm) and `Show-Summary`'s version lines sit outside `$DevWingetApps` by #73's design. The two
   Windows `ALLOWED` lines are both `Show-Summary`'s: its VS Code winget Id and its AWS CLI line.
   Wrangler's install is an `ALLOWED_INSTALLS` line, so deleting it is reported. An install that
-  avoids those functions (`winget install` written out) is not seen.
+  avoids those functions (`winget install` written out) is not seen. It reads line by line, so a
+  `<# #>` block comment is read as code, and a message quoting an install call is reported.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
   agreed to, across all six entry points. It imports `EQUIV` from `check-parity.py` so the two
   cannot disagree about what counts as a counterpart. `--rev <ref>` audits a historical commit;

@@ -103,13 +103,15 @@ class Spec:
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
                 re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b"),
+                re.compile(rf"\bprintf\s+-v\s*['\"]?{n}\b"),
             ]
         else:
             self.shown = "$" + name
             self.decl = re.compile(rf"^\${n}\s*=\s*@\(\s*$")
             self.change = [
-                re.compile(rf"\$(?:script:|global:)?{n}\b(?:\[[^\]]*\])?(?:\.\w+)*\s*[-+*/]?=(?!=)"),
-                re.compile(rf"\$(?:script:|global:)?{n}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\("),
+                # PowerShell names don't care about case.
+                re.compile(rf"\$(?:script:|global:)?{n}\b(?:\[[^\]]*\])?(?:\.\w+)*\s*[-+*/]?=(?!=)", re.I),
+                re.compile(rf"\$(?:script:|global:)?{n}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
                 re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b[^#\n]*\b{n}\b", re.I),
             ]
 
@@ -269,6 +271,26 @@ def token(v: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9_.\-])" + re.escape(v) + r"(?![A-Za-z0-9_.\-])")
 
 
+ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[^\s;|&){}]+")
+
+
+def literal_install(path: str, line: str) -> bool:
+    """A call to an installer with any argument that is not a variable: a name or an ID written out.
+    A `-Name` before an argument, or `-Name:` in front of it, doesn't count as one."""
+    line = re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line)      # a definition's own name
+    call = re.compile(rf"(?<![\w$-])(?:{INSTALLERS[path]})(?![\w-])", re.I if path == WIN else 0)
+    for m in call.finditer(line):
+        if re.search(r"\bGet-Command\s+$", line[:m.start()], re.I):
+            continue
+        rest = re.split(r"[;|}]|&&|\s#", line[m.end():], maxsplit=1)[0]
+        for arg in ARGUMENT.findall(rest):
+            value = re.sub(r"^-\w+:", "", arg)
+            if value.startswith("-") and value == arg or value.strip("\"'").startswith("$") or value == "\\":
+                continue
+            return True
+    return False
+
+
 def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) -> list[str]:
     """Everything wrong with one script. `needles` (list name -> values) overrides the values
     searched for: --rev passes today's, since the audited commit may have no list at all."""
@@ -306,10 +328,8 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
             out.append(f"{path}: {fn} does not build {what} from `{shown}`")
 
     where = functions_by_line(path, lines)
-    lit = re.compile(rf"(?<![\w-])(?:{INSTALLERS[path]})\s+(?!(?:-\w+\s+)?\"?\$)\S",
-                     re.I if path == WIN else 0)
     for i, line in enumerate(lines, 1):
-        if is_comment(line) or not lit.search(re.sub(r"^function\s+\S+", "", line)):
+        if is_comment(line) or not literal_install(path, line):
             continue
         fn = where.get(i, "the top level")
         if not any((path, fn, line.strip()) == entry[:3] for entry in ALLOWED_INSTALLS):
@@ -495,6 +515,11 @@ def self_test(verbose: bool) -> bool:
          ["Install-Dev installs by a literal call"]),
         ("a literal named argument", WIN, swap(win, wrangler, wrangler + '    Install-WingetPackage -Label "Notion" -Id "Notion.Notion"\n'),
          ["Install-Dev installs by a literal call"]),
+        ("a literal ID after a variable label", WIN,
+         swap(win, wrangler, wrangler + '    Install-WingetPackage -Label $app.Label -Id "Notion.Notion"\n'),
+         ["Install-Dev installs by a literal call"]),
+        ("a call in a function written without a space", WIN,
+         win + '\nfunction Extra{Install-WingetPackage "Notion" "Notion.Notion"}\n', ["installs by a literal call"]),
         ("a call in a one-line function", WIN, win + '\nfunction Add-Extra { Install-WingetPackage "Notion" "Notion.Notion" }\n',
          ["installs by a literal call"]),
         ("an app added to an allowed line", MAC,
@@ -528,6 +553,7 @@ def self_test(verbose: bool) -> bool:
         ("a readonly re-declaration", MAC, "readonly CSA_DEV_TOOLS"),
         ("read -ra into the list", MAC, 'IFS=, read -ra CSA_CORE_APPS <<< "$x"'),
         ("read -r -a into the list", MAC, 'read -r -a CSA_DEV_TOOLS <<< "$x"'),
+        ("printf -v into an element", MAC, "printf -v 'CSA_CORE_APPS[0]' %s 'Notion:notion:Notion'"),
         ("read -raNAME, written together", MAC, 'read -raCSA_CORE_APPS <<< "$x"'),
         ("mapfile into the list", MAC, 'mapfile -t CSA_CORE_APPS < "$x"'),
         ("readarray into the list", MAC, 'readarray -t "CSA_DEV_TOOLS" < "$x"'),
@@ -540,6 +566,7 @@ def self_test(verbose: bool) -> bool:
     for label, line in [
         ("$CoreApps += @{…}", '$CoreApps += @{ Label = "Notion"; Id = "Notion.Notion" }'),
         ("$CoreApps[0].Label = …", '$CoreApps[0].Label = "Notion"'),
+        ("$coreapps[0].Label = …, in other letter case", '$coreapps[0].Label = "Notion"'),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
@@ -581,6 +608,14 @@ def self_test(verbose: bool) -> bool:
          mac + '\nf() {\n  echo "Slackware slack.com zoom.usx 1Passwords awscli2"\n}\n', None)
     case("a call with the list's values as named arguments is not reported", WIN,
          win + "\nfunction F {\n    Install-WingetPackage -Label $app.Label -Id $app.Id\n}\n", None)
+    case("named arguments written -Name:$value are not reported", WIN,
+         win + "\nfunction F {\n    Install-WingetPackage -Label:$app.Label -Id:$app.Id\n}\n", None)
+    case("looking the installer up is not reported", WIN,
+         win + "\nfunction F {\n    Get-Command install-wingetpackage -ErrorAction SilentlyContinue\n}\n", None)
+    case("a Bash one-line function with a literal install is reported", MAC,
+         mac + '\nextra() { install_cask "Notion" "notion" "Notion"; }\n', ["installs by a literal call"])
+    case("an indented definition of the installer is not reported", WIN,
+         win + "\n    function install-wingetpackage {\n    }\n", None)
     case("a PowerShell comment naming the apps is not reported", WIN,
          win + "\n    # Install-WingetPackage \"Slack\" \"SlackTechnologies.Slack\"\n", None)
     case("unrelated prose using a value as a word ('zoom in') IS reported, as documented", MAC,
