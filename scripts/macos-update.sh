@@ -2020,7 +2020,7 @@ setup_csa_internal_tools() {
   gh auth status >/dev/null 2>&1 || return 0
   gh api "repos/$CSA_MCP_GATE_REPO" >/dev/null 2>&1 || return 0
 
-  local name script failed=""
+  local name script stopped_setups=""
   # What the gate repo ACTUALLY holds. The loop below does `continue` on a script it cannot
   # fetch - deliberately, so one absent server does not stop the ones after it - which makes a
   # stale list produce NO OUTPUT AT ALL. The list is copied into six scripts and has drifted
@@ -2067,7 +2067,7 @@ setup_csa_internal_tools() {
     # gives two different instructions for the same thing ("<this script>" vs "the same command").
     CSA_NESTED=1 CSA_PYTHON_PREFERRED="${CSA_PYTHON_PREFERRED:-}" bash -c "$script" || {
       warn "CSA internal setup ($name) reported a problem (see above)"
-      failed="${failed:+$failed, }${name%-setup.sh}"
+      stopped_setups="${stopped_setups:+$stopped_setups, }${name%-setup.sh}"
     }
   done
   # Behind the same gate and after every setup above: the plan's registration repairs.
@@ -2076,8 +2076,8 @@ setup_csa_internal_tools() {
   # warning above scrolls away, and a setup that died partway has usually added its own "sign in"
   # to-do already, so without this the server looks installed (#154). Order 5: before restarts
   # and sign-ins, which may not work until the setup has finished.
-  if [[ -n "$failed" ]]; then
-    csa_internal_todo 5 "Finish setting up ${failed}: setup stopped partway. Run this script again; if it stops again, send the debug log"
+  if [[ -n "$stopped_setups" ]]; then
+    csa_internal_todo 5 "Finish setting up ${stopped_setups}: setup stopped partway. Run this script again; if it stops again, send the debug log"
   fi
   note_claude_desktop_first_run
 }
