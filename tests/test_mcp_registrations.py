@@ -6418,14 +6418,14 @@ def recorded(seen):
     return {name: v for name, v in ids.items() if len(v) == 2}
 
 
-def kill_recorded(seen, t):
-    """The writers still running, each killed; only those still the fixture's, not later processes
-    that got their numbers."""
+def kill_recorded(seen):
+    """The writers still running, each killed: only a process still in the group it wrote down, not a
+    later one that got its number."""
     killed = []
-    for name, (pid, _group) in recorded(seen).items():
-        ps = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                            timeout=10).stdout
-        if t in ps or "csa-reg-" in ps:
+    for name, (pid, group) in recorded(seen).items():
+        now = subprocess.run(["/bin/ps", "-o", "pgid=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10).stdout.split()
+        if now == [str(group)]:
             os.kill(pid, signal.SIGKILL)
             killed.append(name)
     return killed
@@ -6451,11 +6451,11 @@ def stuck_fixture(what, how, rig_limit, case_limit, orphan, said_text):
         try:
             out, err = runner.communicate(timeout=20)
         except subprocess.TimeoutExpired:  # what it left holds its output open: a failure, not a hang
-            running += kill_recorded(seen, t)
+            running += kill_recorded(seen)
             runner.kill()
             out, err = runner.communicate(timeout=10)
         finally:
-            running += kill_recorded(seen, t)
+            running += kill_recorded(seen)
             time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
             ids = recorded(seen)
         folders = os.listdir(tmp)
