@@ -276,16 +276,15 @@ needs_1password_integration() { return 0; }
            f"not each instruction once, with its command: {warned}")
 
 
-def a_lost_item_is_not_nothing_left_to_do(texts: dict) -> None:
+def an_empty_list_claims_nothing(texts: dict) -> None:
+    """The file exists only once something tried to write to it: empty means that failed."""
     text = texts["macos-ai-tools.sh"]
     with tempfile.TemporaryDirectory(prefix="csa-reported-") as t:
         ledger = pathlib.Path(t).resolve() / "todo.tsv"
         ledger.touch()
-        parts = [HELPERS, function(text, "csa_todo_add"), function(text, "csa_show_todo_list"),
-                 f'real="$CSA_TODO_FILE"\nCSA_TODO_FILE=/dev/null/missing\n'
-                 "csa_todo_add 5 LOST - - || warn LOST\n" 'CSA_TODO_FILE="$real"\ncsa_show_todo_list\n']
-        rc, out = run("\n".join(parts), {"CSA_TODO_FILE": ledger.as_posix()})
-    expect(rc == 0 and out == "WARN LOST\n", f"exit {rc}: {out}")
+        rc, out = run(HELPERS + function(text, "csa_show_todo_list") + "csa_show_todo_list\n",
+                      {"CSA_TODO_FILE": ledger.as_posix()})
+    expect(rc == 0 and out == "", f"exit {rc}: {out}")
 
 
 def each_script_names_itself(_: dict) -> None:
@@ -333,7 +332,7 @@ def a_desktop_never_opened_is_mentioned(texts: dict) -> None:
 CASES = (unbound_variable_is_a_failure, ended_early_with_status_0, a_failure_keeps_its_own_status,
          a_finished_run_is_a_success, the_environment_cannot_claim_success,
          an_unknown_cause_gets_no_number, a_list_that_cannot_be_written_still_warns,
-         the_summary_prints_what_it_cannot_list, a_lost_item_is_not_nothing_left_to_do,
+         the_summary_prints_what_it_cannot_list, an_empty_list_claims_nothing,
          no_home_does_not_end_the_run, each_script_names_itself,
          each_script_ends_by_saying_it_finished, a_setup_that_dies_is_in_the_closing_list,
          every_setup_that_dies_is_named, nothing_is_said_when_nothing_failed,
@@ -353,13 +352,13 @@ MUTATIONS = (
     (the_environment_cannot_claim_success, "take CSA_COMPLETED from the environment",
      "unset CSA_COMPLETED\n", ""),
     (a_list_that_cannot_be_written_still_warns, "ignore a failed write to the list",
-     "isn't reported as nothing left to do\n    return 1\n", "\n    return 0\n"),
+     '2>/dev/null >> "$CSA_TODO_FILE" || return 1\n', '2>/dev/null >> "$CSA_TODO_FILE" || true\n'),
     (the_summary_prints_what_it_cannot_list, "drop the GitHub sign-in when the list can't be written",
      '|| warn "Sign in to GitHub: gh auth login"', "|| true"),
     (the_summary_prints_what_it_cannot_list, "drop the 1Password step altogether",
      "  if needs_1password_integration; then\n", "  if false; then\n"),
-    (a_lost_item_is_not_nothing_left_to_do, "say nothing is left to do after losing an item",
-     '"${CSA_TODO_LOST:-}"', '""'),
+    (an_empty_list_claims_nothing, "call an empty list nothing left to do",
+     "printed the item instead.\n    return 0\n", 'printed the item instead.\n    success "Nothing left"\n    return 0\n'),
     (no_home_does_not_end_the_run, "assume HOME is set",
      '  if [[ -z "${HOME:-}" ]]; then\n    return 0\n  fi\n', ""),
     (each_script_ends_by_saying_it_finished, "do something after the last line",

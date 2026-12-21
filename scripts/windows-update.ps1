@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:06Z"
+$ScriptVersion = "2026-12-21T20:09Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1009,6 +1009,7 @@ function Show-ClaudeDesktopFirstRun {
     # Without these it can't be answered, and it is only a reminder: never end the run over it.
     # Plain strings, because Join-Path throws when the drive in the path isn't there.
     if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
+    if (-not (Test-Path $env:APPDATA) -or -not (Test-Path $env:LOCALAPPDATA)) { return }
     if (Test-Path "$env:APPDATA\Claude") { return }
     if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.

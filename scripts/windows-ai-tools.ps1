@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:06Z"
+$ScriptVersion = "2026-12-21T20:09Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2315,6 +2315,7 @@ function Show-ClaudeDesktopFirstRun {
     # Without these it can't be answered, and it is only a reminder: never end the run over it.
     # Plain strings, because Join-Path throws when the drive in the path isn't there.
     if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
+    if (-not (Test-Path $env:APPDATA) -or -not (Test-Path $env:LOCALAPPDATA)) { return }
     if (Test-Path "$env:APPDATA\Claude") { return }
     if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
@@ -2572,7 +2573,6 @@ function Add-CsaTodo {
         try { $sw.WriteLine($line) } finally { $sw.Dispose() }
         return $true
     } catch {
-        $script:CsaTodoLost = $true   # so that an empty list isn't reported as nothing left to do
         # Never fail the run over the to-do list. A person who cannot be told what to do next is
         # worse off than one whose installer died, but only slightly - and the install itself
         # succeeding matters more.
@@ -2585,7 +2585,8 @@ function Add-CsaTodo {
 # an earlier run left in this window, because `irm ... | iex` leaves a script's functions and
 # environment behind. Exported, so the nested setup scripts append to the same file.
 function Open-CsaTodoLedger {
-    $script:CsaTodoLost = $false
+    # First, so that the finally can only ever remove this run's own file.
+    Remove-Item env:CSA_TODO_FILE -ErrorAction SilentlyContinue
     # Combine, not Join-Path, which throws when the drive isn't there and would end the run.
     $env:CSA_TODO_FILE = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-todo-$([guid]::NewGuid().ToString('N')).tsv")
 }
@@ -2632,14 +2633,9 @@ function Show-CsaTodoList {
     } | Sort-Object -Property Order, Seq)
     Remove-Item -LiteralPath $env:CSA_TODO_FILE -Force -ErrorAction SilentlyContinue
 
-    if ($records.Count -eq 0) {
-        # An item that could not be written was printed as a warning instead.
-        if ($script:CsaTodoLost) { return }
-        Write-Host ""
-        Write-Success "Nothing left to do - everything is installed and signed in."
-        Write-Host ""
-        return
-    }
+    # Say nothing, above all not "nothing left to do": the file exists only once an item was being
+    # written, so an empty one means that failed, and whoever wrote it printed the item instead.
+    if ($records.Count -eq 0) { return }
 
     Write-Host ""
     Write-Host ("  What you need to do - {0} thing{1}" -f $records.Count,

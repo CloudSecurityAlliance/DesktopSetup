@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:06Z"
+SCRIPT_VERSION="2026-12-21T20:09Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -3296,10 +3296,7 @@ csa_todo_add() {
   # A failed write returns 1, like no list at all, so the caller prints the instruction itself.
   # Every caller tests the result or adds `|| true`: this file runs under `set -e`, and the run
   # must never end over the to-do list. stderr goes first, or the failed >> prints its own error.
-  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" 2>/dev/null >> "$CSA_TODO_FILE" || {
-    CSA_TODO_LOST=1   # so that an empty list isn't reported as nothing left to do
-    return 1
-  }
+  printf '%s\t%s\t%s\t%s\n' "$order" "$title" "$in_claude" "$terminal" 2>/dev/null >> "$CSA_TODO_FILE" || return 1
   return 0
 }
 
@@ -3322,13 +3319,8 @@ csa_show_todo_list() {
   rm -f "$CSA_TODO_FILE"
 
   if [[ -z "$rendered" ]]; then
-    # An item that could not be written was printed as a warning instead.
-    if [[ -n "${CSA_TODO_LOST:-}" ]]; then
-      return 0
-    fi
-    echo ""
-    success "Nothing left to do — everything is installed and signed in."
-    echo ""
+    # Say nothing, above all not "nothing left to do": the file exists only once an item was being
+    # written, so an empty one means that failed, and whoever wrote it printed the item instead.
     return 0
   fi
 

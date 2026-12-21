@@ -136,10 +136,12 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
     }
 
-    It 'does not end the run when a data folder is on a drive that is not there' {
+    It 'neither ends the run nor guesses when a data folder is on a drive that is not there' {
+        $global:WingetText = 'Claude  Anthropic.Claude  1.0'
         $env:APPDATA = 'Q:\Roaming'; $env:LOCALAPPDATA = 'Q:\Local'
         $ErrorActionPreference = 'Stop'
         { Show-ClaudeDesktopFirstRun } | Should -Not -Throw
+        Should -Invoke Add-CsaTodo -Times 0 -Exactly
     }
 
     It 'says nothing when Desktop is not installed' {
@@ -173,7 +175,6 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
 
     BeforeEach {
         $env:CSA_TODO_FILE = Join-Path $TestDrive 'todo.tsv'
-        $script:CsaTodoLost = $false
         $script:Shown = @()
         Mock Write-Host { $script:Shown += "$Object" }
         Mock Write-Warn {}
@@ -206,16 +207,12 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
         }
     }
 
-    It 'does not say nothing is left to do after an item was lost' {
-        $ledger = $env:CSA_TODO_FILE
-        $null = New-Item -ItemType File -Path $ledger -Force
+    It 'claims nothing about an empty list, which means a write failed' {
+        $null = New-Item -ItemType File -Path $env:CSA_TODO_FILE -Force
         Mock Write-Success {}
-        $env:CSA_TODO_FILE = Join-Path $TestDrive 'no-such-folder/todo.tsv'
-        Add-CsaInternalTodo 5 'Finish setting up csa-two'
-        $env:CSA_TODO_FILE = $ledger
         Show-CsaTodoList
-        Should -Invoke Write-Warn -Times 1 -Exactly
         Should -Invoke Write-Success -Times 0 -Exactly
+        $script:Shown | Should -BeNullOrEmpty
     }
 }
 
