@@ -110,7 +110,7 @@ class Spec:
             self.decl = re.compile(rf"^\${n}\s*=\s*@\(\s*$")
             self.change = [
                 # PowerShell names don't care about case.
-                re.compile(rf"\$(?:script:|global:)?{n}\b(?:\[[^\]]*\])?(?:\.\w+)*\s*[-+*/]?=(?!=)", re.I),
+                re.compile(rf"\$(?:script:|global:)?{n}\b(?:\[[^\]]*\]|\.\w+)*\s*[-+*/]?=(?!=)", re.I),
                 re.compile(rf"\$(?:script:|global:)?{n}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
                 re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b[^#\n]*\b{n}\b", re.I),
             ]
@@ -271,21 +271,25 @@ def token(v: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9_.\-])" + re.escape(v) + r"(?![A-Za-z0-9_.\-])")
 
 
-ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[^\s;|&){}]+")
+ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]*|[^\s;|&){}]+")
+# What a variable can look like in either language: $x, ${x}, ${x[@]}, $(...), $script:x, $app.Label.
+VARIABLE = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*")
 
 
 def literal_install(path: str, line: str) -> bool:
     """A call to an installer with any argument that is not a variable: a name or an ID written out.
-    A `-Name` before an argument, or `-Name:` in front of it, doesn't count as one."""
+    A `-Name` before an argument, `-Name:` in front of it, and a redirection don't count as one. An
+    argument is a variable only when nothing but variables is in it, so `"$formula@16"` is literal."""
     line = re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line)      # a definition's own name
     call = re.compile(rf"(?<![\w$-])(?:{INSTALLERS[path]})(?![\w-])", re.I if path == WIN else 0)
     for m in call.finditer(line):
-        if re.search(r"\bGet-Command\s+$", line[:m.start()], re.I):
+        if re.search(r"\bGet-Command\b[^|;]*$", line[:m.start()], re.I):
             continue
-        rest = re.split(r"[;|}]|&&|\s#", line[m.end():], maxsplit=1)[0]
+        rest = re.split(r"[;|]|&&|\s#", line[m.end():], maxsplit=1)[0]
         for arg in ARGUMENT.findall(rest):
             value = re.sub(r"^-\w+:", "", arg)
-            if value.startswith("-") and value == arg or value.strip("\"'").startswith("$") or value == "\\":
+            if (value.startswith("-") and value == arg or re.match(r"[\d*]*[<>]", value) or value == "\\"
+                    or (value.strip("\"'") and not VARIABLE.sub("", value.strip("\"'")))):
                 continue
             return True
     return False
@@ -567,6 +571,7 @@ def self_test(verbose: bool) -> bool:
         ("$CoreApps += @{…}", '$CoreApps += @{ Label = "Notion"; Id = "Notion.Notion" }'),
         ("$CoreApps[0].Label = …", '$CoreApps[0].Label = "Notion"'),
         ("$coreapps[0].Label = …, in other letter case", '$coreapps[0].Label = "Notion"'),
+        ("$CoreApps[0]['Id'] = …", "$CoreApps[0]['Id'] = 'Notion.Notion'"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
@@ -610,6 +615,12 @@ def self_test(verbose: bool) -> bool:
          win + "\nfunction F {\n    Install-WingetPackage -Label $app.Label -Id $app.Id\n}\n", None)
     case("named arguments written -Name:$value are not reported", WIN,
          win + "\nfunction F {\n    Install-WingetPackage -Label:$app.Label -Id:$app.Id\n}\n", None)
+    case("a variable with a version written after it is reported", MAC,
+         mac + '\nextra() {\n  install_formula "$label" "$formula@16"\n}\n', ["installs by a literal call"])
+    case("braced variables and a redirection are not reported", MAC,
+         mac + '\nextra() {\n  install_formula "${label}" "$formula" >/dev/null 2>&1\n}\n', None)
+    case("a lookup by -Name is not reported", WIN,
+         win + "\nfunction F {\n    Get-Command -Name Install-WingetPackage -ErrorAction SilentlyContinue\n}\n", None)
     case("looking the installer up is not reported", WIN,
          win + "\nfunction F {\n    Get-Command install-wingetpackage -ErrorAction SilentlyContinue\n}\n", None)
     case("a Bash one-line function with a literal install is reported", MAC,

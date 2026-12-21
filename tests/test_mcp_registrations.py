@@ -4966,6 +4966,8 @@ class Rig(object):
         except BaseException:  # Ctrl-C, or the case's own time limit: the run goes with it (#202)
             stop_session(p)
             raise
+        finally:  # its number may be some other session's later
+            RIG_SESSIONS.discard(p.pid)
         return p.returncode, out, err
 
 
@@ -6219,9 +6221,15 @@ def stop_all(pick, descendants=False):
     deadline = time.monotonic() + 10
     try:
         while time.monotonic() < deadline:
-            rows = [ln.split() for ln in subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,stat="], capture_output=True,
-                                                        text=True, timeout=5).stdout.splitlines()]
-            alive = {int(pid): int(parent) for pid, parent, stat in rows if not stat.startswith("Z")}
+            ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
+            try:
+                out, _ = ps.communicate(timeout=5)
+            finally:
+                if ps.poll() is None:
+                    ps.kill()
+                    ps.wait()
+            rows = [ln.split() for ln in out.splitlines()]
+            alive = {int(pid): int(parent) for pid, parent, stat in rows if not stat.startswith("Z") and int(pid) != ps.pid}
             found = pick(alive)
             if descendants:
                 mine = {os.getpid()}
@@ -6235,8 +6243,8 @@ def stop_all(pick, descendants=False):
             if not new:
                 break
             for pid in new:
+                held.add(pid)  # first, so that an interrupt here still kills it below
                 send(pid, signal.SIGSTOP)
-            held |= new
     finally:
         for pid in held:
             send(pid, signal.SIGKILL)
@@ -6364,61 +6372,106 @@ def case_timeout_self_test():
     return False
 
 
-# A case that never ends by itself: a shell, a child in its group and a child in a group of its own, each
-# writing to the case's folder and making it again if it is gone. Each records its process id outside it.
-# Run by leftovers_self_test only, in a runner of its own.
+# Writers that never end by themselves: the shell, a child, a child in its own group and, where it
+# says {orphan}, one orphaned in its own group, each rewriting the case's folder (making it again if
+# it is gone) and recording its process id and group outside it.
+WRITERS = """
+set +e; trap '' PIPE
+w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
+      while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
+w child & set -m; w own-group & set +m; {orphan}w shell
+"""
+
+# One case that starts the writers, in a runner of its own: through a Rig (with Rig.run's own time
+# limit) or straight from the case, where only the case's time limit can stop them.
 STUCK_CASE = """
-import sys
+import os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 import test_mcp_registrations as m
+seen, how, limit, writers = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 
 def stuck():
     with m.rig_dir() as t:
-        rig = m.Rig(t)
-        rig.run(m.MAC_ENTRY[0], '''
-          set +e; trap '' PIPE
-          w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
-                while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
-          w child & set -m; w own-group & set +m; (set -m; w orphan &); w shell
-        ''', env={"SEEN": sys.argv[2], "BUSY": str(rig.root) + "/busy"})
+        if how == "rig":
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
+        else:
+            subprocess.Popen(["/bin/bash", "-c", writers], env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
+                             start_new_session=True)
+            time.sleep(60)
 
 m.CASES[:] = [stuck]
 sys.exit(m.run_cases())
 """
 
+# (what, how the writers start, Rig.run's limit, the case's limit, with an orphan, what the run must say)
+STUCK_FIXTURES = [
+    ("the case's time limit, during a Rig run", "rig", 600, 3, True, "FAIL  stuck: did not finish within 3s"),
+    ("a Rig run's own time limit", "rig", 2, 60, True, "the shell run did not finish within 2s"),
+    ("the case's time limit, outside any Rig", "popen", 0, 3, False, "FAIL  stuck: did not finish within 3s"),
+]
+
+
+def recorded(seen):
+    """Each writer's process id and group, as it wrote them down."""
+    ids = {p.name: [int(x) for x in p.read_text().split()] for p in seen.iterdir()}
+    return {name: v for name, v in ids.items() if len(v) == 2}
+
+
+def kill_recorded(seen, t):
+    """The writers still running, each killed; only those still the fixture's, not later processes
+    that got their numbers."""
+    killed = []
+    for name, (pid, _group) in recorded(seen).items():
+        ps = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                            timeout=10).stdout
+        if t in ps or "csa-reg-" in ps:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(name)
+    return killed
+
 
 def leftovers_self_test():
     """A stopped case takes everything it started and its temporary folder with it, and is reported as
-    stopped, not as a crash (#202)."""
+    stopped, not as a crash (#202). Each way of stopping one is tried on its own."""
+    return all([stuck_fixture(*f) for f in STUCK_FIXTURES])
+
+
+def stuck_fixture(what, how, rig_limit, case_limit, orphan, said_text):
+    writers = WRITERS.replace("{orphan}", "(set -m; w orphan &); " if orphan else "")
     with tempfile.TemporaryDirectory(prefix="csa-reg-stopped-") as t:
         seen, tmp = Path(t) / "seen", Path(t) / "tmp"
         seen.mkdir()
         tmp.mkdir()
+        running = []
+        runner = subprocess.Popen([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent), str(seen),
+                                   how, str(rig_limit), writers],
+                                  env=dict(os.environ, CSA_TEST_CASE_TIMEOUT=str(case_limit), TMPDIR=str(tmp)),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            r = subprocess.run([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent), str(seen)],
-                               env=dict(os.environ, CSA_TEST_CASE_TIMEOUT="3", TMPDIR=str(tmp)),
-                               capture_output=True, text=True, timeout=60)
+            out, err = runner.communicate(timeout=20)
+        except subprocess.TimeoutExpired:  # what it left holds its output open: a failure, not a hang
+            running += kill_recorded(seen, t)
+            runner.kill()
+            out, err = runner.communicate(timeout=10)
         finally:
-            seen_ids = {p.name: [int(x) for x in p.read_text().split()] for p in seen.iterdir()}
-            ids = {name: v for name, v in seen_ids.items() if len(v) == 2}      # process id, group id
-            started, running = sorted(ids), []
-            for name, (pid, _group) in ids.items():
-                ps = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                                    timeout=10).stdout
-                if t in ps:  # still one of the fixture's, not a later process that got its number
-                    os.kill(pid, signal.SIGKILL)
-                    running.append(name)
+            running += kill_recorded(seen, t)
             time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
+            ids = recorded(seen)
         folders = os.listdir(tmp)
-    said = "FAIL  stuck: did not finish within 3s" in r.stdout
+    started = sorted(ids)
+    r = subprocess.CompletedProcess(runner.args, runner.returncode, out, err)
     groups = {name: group for name, (_pid, group) in ids.items()}
-    # What makes it a test: each started, as its own process, and two of them outside the shell's group.
-    shaped = (started == ["child", "orphan", "own-group", "shell"] and len({pid for pid, _ in ids.values()}) == 4
-              and groups["child"] == groups["shell"] != groups["own-group"] and groups["orphan"] != groups["shell"])
+    # What makes it a test: each started, as its own process, and some outside the shell's group.
+    names = ["child", "orphan", "own-group", "shell"] if orphan else ["child", "own-group", "shell"]
+    shaped = (started == names and len({pid for pid, _ in ids.values()}) == len(names)
+              and groups["child"] == groups["shell"] != groups["own-group"]
+              and (not orphan or groups["orphan"] != groups["shell"]))
+    said = said_text in r.stdout
     if r.returncode == 1 and said and shaped and not running and not folders:
-        print("  ok    a stopped case left no process and no folder")
+        print(f"  ok    {what}: no process and no folder left")
         return True
-    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, started {started} {ids}, left {running} running and "
+    print(f"  FAIL  {what}: exit {r.returncode}, said {said}, started {ids}, left {running} running and "
           f"{len(folders)} folder(s)\n{r.stdout[-400:]}{r.stderr[-400:]}")
     return False
 
