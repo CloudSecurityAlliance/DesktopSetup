@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:47Z"
+$ScriptVersion = "2026-12-21T20:51Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -142,11 +142,11 @@ if ($CsaDebug) {
 # between key and colon otherwise breaks the match - and that is exactly how a credentials
 # file is written.
 $CsaSecretPatterns = @(
+    '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
     '(?<keep>"?temp_clone_token"?\s*[:=]\s*"?)[A-Za-z0-9]{16,}',
     '(?<keep>Bearer\s+)\S{16,}',
-    '(?<keep>://[^/:@\s]*:)[^/@\s]+(?=@)',
     '(?<keep>)ya29\.[A-Za-z0-9._-]{20,}'
 )
 

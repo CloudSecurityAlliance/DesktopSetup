@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:49Z"
+SCRIPT_VERSION="2026-12-21T20:51Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -170,11 +170,11 @@ csa_redact() {
   # shellcheck disable=SC2086
   sed ${CSA_SED_UNBUF} -E \
     -e 's/'$'\033''\[[0-9;]*m//g' \
+    -e 's|(://[^/:@?#[:space:]]*:)[^/@?#[:space:]]+@|\1<redacted>@|g' \
     -e 's/(oauth_token|client_secret|refresh_token|access_token|private_key)("?[[:space:]]*[:=][[:space:]]*"?)[^[:space:],}"]+/\1\2<redacted>/gI' \
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \
     -e 's/("?temp_clone_token"?[[:space:]]*[:=][[:space:]]*"?)[A-Za-z0-9]{16,}/\1<redacted>/g' \
     -e 's/(Bearer[[:space:]]+)[^[:space:]]{16,}/\1<redacted>/g' \
-    -e 's#(://[^/:@[:space:]]*:)[^/@[:space:]]+@#\1<redacted>@#g' \
     -e 's/ya29\.[A-Za-z0-9._-]{20,}/<redacted>/g'
 }
 
@@ -891,7 +891,7 @@ csa_marketplace_add() {
   fi
   to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
   case "$to" in
-    git@github.com:*|ssh://git@github.com[:/]*|ssh://git@ssh.github.com[:/]*) ;;
+    git@github.com:*|git@ssh.github.com:*|ssh://git@github.com[:/]*|ssh://git@ssh.github.com[:/]*) ;;
     *) return 1 ;;
   esac
   case "$n" in

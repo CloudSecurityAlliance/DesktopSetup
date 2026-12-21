@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T20:49Z"
+$ScriptVersion = "2026-12-21T20:51Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -194,11 +194,11 @@ if ($CsaDebug) {
 # between key and colon otherwise breaks the match - and that is exactly how a credentials
 # file is written.
 $CsaSecretPatterns = @(
+    '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
     '(?<keep>"?temp_clone_token"?\s*[:=]\s*"?)[A-Za-z0-9]{16,}',
     '(?<keep>Bearer\s+)\S{16,}',
-    '(?<keep>://[^/:@\s]*:)[^/@\s]+(?=@)',
     '(?<keep>)ya29\.[A-Za-z0-9._-]{20,}'
 )
 
@@ -1004,7 +1004,7 @@ function Add-CsaMarketplace {
     $url = "https://github.com/$Repo.git"
     # Only True or False leaves the block: the debug log records what does, and a git address can
     # hold a password.
-    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^(git@github\.com:|ssh://git@(ssh\.)?github\.com[:/])' }
+    $overSsh = Invoke-NativeOutput { "$(git ls-remote --get-url $url)" -match '^(git@(ssh\.)?github\.com:|ssh://git@(ssh\.)?github\.com[:/])' }
     if ("$overSsh" -ne 'True') { return $result }
 
     $n = 0

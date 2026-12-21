@@ -65,6 +65,7 @@ def rule(base: str, instead_of: str) -> str:
 ORG = "https://github.com/CloudSecurityAlliance-Internal/"
 SSH_RULES = {
     "git@": rule("git@github.com:", "https://github.com/"),
+    "git@ssh.": rule("git@ssh.github.com:", "https://github.com/"),
     "ssh://": rule("ssh://git@github.com/", "https://github.com/"),
     "port 443": rule("ssh://git@ssh.github.com:443/", "https://github.com/"),
     "one organisation": rule("git@github.com:CloudSecurityAlliance-Internal/", ORG),
@@ -163,12 +164,17 @@ def settings_already_in_the_environment_are_kept(texts: dict) -> None:
 
 
 def a_password_in_an_address_is_not_logged(texts: dict) -> None:
-    line = "fatal: unable to access 'https://user:hunter2@mirror.example/a/b.git/': ssh://git@github.com:22/a at 10:30"
+    lines = {
+        "fatal: unable to access 'https://user:hunter2@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30":
+            "fatal: unable to access 'https://user:<redacted>@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30",
+        "https://user:hunter2-access_token=1@mirror.example/a": "https://user:<redacted>@mirror.example/a",
+        "https://mirror.example:8443?owner=dev@example.org": "https://mirror.example:8443?owner=dev@example.org",
+    }
     for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "scripts").glob("*.sh")):
         text = texts.get(path.name) or path.read_text(encoding="utf-8")
         script = "CSA_SED_UNBUF=\n" + function(text, "csa_redact") + "csa_redact"
-        out = subprocess.run([BASH, "-c", script], input=line, capture_output=True, text=True, timeout=30).stdout
-        expect(out.strip() == line.replace("hunter2", "<redacted>"), f"{path.name}: {out!r}")
+        out = subprocess.run([BASH, "-c", script], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=30).stdout
+        expect(out.splitlines() == list(lines.values()), f"{path.name}: {out!r}")
 
 
 def the_installers_use_it(texts: dict) -> None:
@@ -194,7 +200,7 @@ MUTATIONS = (
      'n="${GIT_CONFIG_COUNT:-0}"', "n=0"),
     (settings_already_in_the_environment_are_kept, "read 08 as octal", "n=$((10#$n))", "n=$((n))"),
     (a_password_in_an_address_is_not_logged, "the redactor of 710fcf9",
-     re.compile(r"    -e 's#\(://.*\n"), ""),
+     re.compile(r"    -e 's\|\(://.*\n"), ""),
     (the_installers_use_it, "add one the plain way",
      'csa_marketplace_add "$repo"', 'claude plugin marketplace add "$repo"'),
 )

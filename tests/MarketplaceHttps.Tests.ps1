@@ -158,9 +158,14 @@ Describe '<_>: a password in an address' -ForEach @('windows-ai-tools.ps1', 'win
     It 'is redacted, and nothing else in the line is' {
         $text = Get-Content -Raw (Resolve-Path "$PSScriptRoot/../scripts/$_").Path
         . ([scriptblock]::Create([regex]::Match($text, '(?ms)^\$CsaSecretPatterns = @\(.*?^\)').Value))
-        $line = "fatal: unable to access 'https://user:hunter2@mirror.example/a/b.git/': ssh://git@github.com:22/a at 10:30"
-        $out = $line
-        foreach ($pattern in $CsaSecretPatterns) { $out = [regex]::Replace($out, $pattern, '${keep}<redacted>', 'IgnoreCase') }
-        $out | Should -Be $line.Replace('hunter2', '<redacted>')
+        foreach ($case in @(
+            @("fatal: 'https://user:hunter2@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30", "fatal: 'https://user:<redacted>@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30"),
+            @('https://user:hunter2-access_token=1@mirror.example/a', 'https://user:<redacted>@mirror.example/a'),
+            @('https://mirror.example:8443?owner=dev@example.org', 'https://mirror.example:8443?owner=dev@example.org')
+        )) {
+            $out = $case[0]
+            foreach ($pattern in $CsaSecretPatterns) { $out = [regex]::Replace($out, $pattern, '${keep}<redacted>', 'IgnoreCase') }
+            $out | Should -Be $case[1]
+        }
     }
 }
