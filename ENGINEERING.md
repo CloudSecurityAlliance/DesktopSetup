@@ -807,12 +807,15 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   `system-defaults.json`, so writing 90 days there would shorten an organization's longer period, or
   turn deletion back on.
 - **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
-  them), a number a float can't hold, a hard link. On Windows the swap uses `ReplaceFileW`, which keeps
-  the file's own permissions; `os.replace` would not.
+  them), a number a float can't hold, a byte-order mark.
+- **The file is written in place, not swapped for a new one.** A new file loses the old one's access
+  list and links on both platforms, and a failed swap on Windows can lose the file itself. If a write
+  fails partway, what the file held is put back.
 - **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
-  Claude Code's managed and project settings can still override it, and the step doesn't look.
-- **Accepted:** an edit by another program in the instant between the last look at the file and the swap
-  is lost.
+  Claude Code's managed settings, and either client's project settings, can still override it, and the
+  step doesn't look.
+- **Accepted:** an edit by another program in the instant between the last look at the file and the
+  write is lost, and a power cut in that instant can leave the file damaged.
 
 Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 

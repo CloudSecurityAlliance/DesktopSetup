@@ -74,7 +74,7 @@ does now.
 
 A longer period, automatic deletion turned off, or a period set for the whole computer is left alone. If
 you chose a shorter one, you are asked before it is raised, and pressing Enter leaves it. Settings your
-organization manages, or a project's own, can still set a different period for Claude Code.
+organization manages, or a project's own, can still set a different period, and a run doesn't look there.
 
 **The privacy side:** these are full transcripts, stored unencrypted on your computer, and they can hold
 anything you pasted or the AI read. If you work with material that shouldn't stay that long, set a

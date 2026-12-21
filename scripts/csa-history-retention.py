@@ -23,7 +23,6 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 from decimal import Decimal
 
 DAYS = 90
@@ -68,20 +67,6 @@ def parse(text: str):
     return data
 
 
-def replace(new: str, old: str) -> None:
-    """Put `new` in the place of `old`. On Windows os.replace would leave the folder's permissions on
-    the file and lose the file's own; ReplaceFileW keeps them."""
-    if os.name != "nt" or not os.path.exists(old):
-        os.replace(new, old)
-        return
-    import ctypes
-    swap = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
-    swap.argtypes = [ctypes.c_wchar_p] * 3 + [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
-    swap.restype = ctypes.c_int
-    if not swap(old, new, None, 0, None, None):
-        raise ctypes.WinError(ctypes.get_last_error())
-
-
 class Settings:
     """One settings.json. `raw` is None when there is no file."""
 
@@ -90,6 +75,8 @@ class Settings:
         self.path = os.path.realpath(path)        # a link into a dotfiles folder stays a link
         self.raw, self.data = None, {}
         try:
+            if not stat.S_ISREG(os.stat(self.path).st_mode):
+                raise Unusable(f"{self.shown} is not an ordinary file")
             with open(self.path, "rb") as f:
                 self.raw = f.read()
         except FileNotFoundError:
@@ -98,10 +85,12 @@ class Settings:
             return
         except OSError as e:
             raise Unusable(f"{self.shown} can't be read ({e.strerror})")
+        if self.raw.startswith(b"\xef\xbb\xbf"):
+            raise Unusable(f"{self.shown} starts with a byte-order mark, which not every client can read")
         try:
-            text = self.raw.decode("utf-8-sig")
+            text = self.raw.decode("utf-8")
             self.data = parse(text) if text.strip() else {}
-        except (ValueError, RecursionError):
+        except (ValueError, ArithmeticError, RecursionError):
             raise Unusable(f"{self.shown} is not plain JSON, or holds something that can't be written back exactly")
 
     def section(self, *names: str) -> dict:
@@ -118,7 +107,7 @@ class Settings:
         for name in names[:-1]:
             here = here.setdefault(name, {})
         here[names[-1]] = value
-        old = (self.raw or b"").decode("utf-8-sig")
+        old = (self.raw or b"").decode("utf-8")
         indent = re.search(r"^[ \t]+(?=\")", old, re.M)
         text = json.dumps(self.data, indent=indent.group(0) if indent else 2, ensure_ascii=False)
         if not old.strip() or old.endswith("\n"):
@@ -127,38 +116,44 @@ class Settings:
             raise Unusable(f"{self.shown} would not come through unchanged")
         if "\r\n" in old:
             text = text.replace("\n", "\r\n")
-        new = text.encode("utf-8")
-        if (self.raw or b"").startswith(b"\xef\xbb\xbf"):
-            new = b"\xef\xbb\xbf" + new
-        folder, temp = os.path.dirname(self.path), None
+        self.write(text.encode("utf-8"))
+
+    def write(self, new: bytes) -> None:
+        """Into the file that is there, so that it stays the same file: its owner, permissions and links
+        are nobody's to change here. If that fails partway, what it held is put back."""
+        if self.raw is None:
+            made = False
+            try:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+                with open(self.path, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+                    made = True
+                    f.write(new)
+            except OSError as e:
+                if made:
+                    os.unlink(self.path)
+                raise Unusable(f"{self.shown} can't be made ({e.strerror})")
+            return
         try:
-            os.makedirs(folder, mode=0o700, exist_ok=True)
-            handle, temp = tempfile.mkstemp(prefix=".csa-history-", dir=folder)      # mode 600
-            with os.fdopen(handle, "wb") as f:
-                f.write(new)
-                f.flush()
-                os.fsync(f.fileno())
-            if self.raw is not None:
-                old_file = os.stat(self.path)
-                if old_file.st_nlink > 1:
-                    raise Unusable(f"{self.shown} is hard-linked to another file, and changing it here would part them")
-                os.chmod(temp, stat.S_IMODE(old_file.st_mode))
-            if self.now() != self.raw:
-                raise Unusable(f"{self.shown} changed while this ran, so run it again")
-            replace(temp, self.path)
-            temp = None
+            with open(self.path, "r+b", buffering=0) as f:
+                if f.read() != self.raw:
+                    raise Unusable(f"{self.shown} changed while this ran, so run it again")
+                try:
+                    fill(f, new)
+                except OSError:
+                    fill(f, self.raw)
+                    raise
         except OSError as e:
             raise Unusable(f"{self.shown} can't be written ({e.strerror})")
-        finally:
-            if temp:
-                os.unlink(temp)
 
-    def now(self):
-        try:
-            with open(self.path, "rb") as f:
-                return f.read()
-        except FileNotFoundError:
-            return None
+
+def fill(f, content: bytes) -> None:
+    """Make `content` all that the open file holds."""
+    f.seek(0)
+    rest = memoryview(content)
+    while rest:
+        rest = rest[f.write(rest):]
+    f.truncate(len(content))
+    os.fsync(f.fileno())
 
 
 # Each client below: (kind, sentence, what to write or None).
@@ -175,13 +170,13 @@ def claude():
     if isinstance(days, bool) or not isinstance(days, (int, float)) or days < 1 or days != int(days):
         return "problem", f"cleanupPeriodDays in {s.shown} is not a whole number of days, 1 or more", None
     if days < DAYS:
-        return "short", f"set to delete conversations after {days:g} days, in {s.shown}", (s, names, DAYS)
-    return "ok", f"keeps conversations for {days:g} days", None
+        return "short", f"set to delete conversations after {int(days)} days, in {s.shown}", (s, names, DAYS)
+    return "ok", f"keeps conversations for {int(days)} days", None
 
 
 def hours(period):
     """A Gemini CLI period such as 90d in hours, or None when it isn't one."""
-    m = re.fullmatch(r"([0-9]+)([hdwm])", period) if isinstance(period, str) else None
+    m = re.fullmatch(r"([0-9]{1,9})([hdwm])", period) if isinstance(period, str) else None
     return int(m[1]) * HOURS[m[2]] if m and int(m[1]) else None
 
 
@@ -199,19 +194,26 @@ def gemini():
     if not (shutil.which("gemini") or os.path.exists(path)):
         return None
     names = ("general", "sessionRetention", "maxAge")
-    for system in gemini_system_files():
-        if Settings(system).section(*names[:-1]):
-            return "note", f"how long conversations are kept is set for this whole computer, in {system}. Left alone", None
+    system, defaults = (Settings(p) for p in gemini_system_files())
     s = Settings(path)
     rule = s.section(*names[:-1])
-    if rule.get("enabled") is False:
+    company = system if system.section(*names[:-1]) else defaults if defaults.section(*names[:-1]) else None
+    if company is system or (company and "maxAge" not in rule):
+        return "note", f"how long conversations are kept is set for this whole computer, in {company.shown}. Left alone", None
+    rule = {**defaults.section(*names[:-1]), **rule}
+    if any(isinstance(v, str) and "$" in v for v in rule.values()):
+        return "note", f"general.sessionRetention in {s.shown} uses a variable, so it can't be judged here. Left alone", None
+    count, age = rule.get("maxCount"), rule.get("maxAge", "30d")
+    if rule.get("enabled", True) not in (True, False) or not (count is None or type(count) in (int, float)):
+        return "problem", f"general.sessionRetention in {s.shown} holds a value of the wrong kind", None
+    # In each of these Gemini CLI deletes nothing at all: turned off, a count below 1, or a period
+    # shorter than minRetention, which is a day unless it is set.
+    if not rule.get("enabled", True) or (count is not None and count < 1):
         return "ok", "keeps every conversation (automatic deletion is off)", None
-    count = rule.get("maxCount")
+    least = rule.get("minRetention", "1d")
+    if hours(age) and hours(age) < (hours(least) or 24):
+        return "ok", f"keeps every conversation: its {age} period is shorter than the {least} minimum, which turns deletion off", None
     also = f"{ALSO} the newest {count}, which can delete sooner" if count is not None else ""
-    age = rule.get("maxAge", "30d")
-    if hours(rule.get("minRetention")) and hours(age) and hours(rule["minRetention"]) > hours(age):
-        # Gemini CLI finds the two at odds, and then deletes nothing at all.
-        return "ok", f"keeps every conversation: its minRetention is longer than its {age} period, which turns deletion off", None
     if "maxAge" not in rule:
         # The whole rule, when there is none: Gemini CLI reads `enabled` from the same place.
         what = (s, names, f"{DAYS}d") if rule else (s, names[:-1], {"enabled": True, "maxAge": f"{DAYS}d"})
@@ -259,6 +261,8 @@ def main(argv: list) -> int:
                 kind, text = "done", f"now keeps conversations for {DAYS} days ({settings.shown})" + text[text.find(ALSO):] * (ALSO in text)
         except Unusable as e:
             kind, text = "problem", f"{e}. Nothing was changed"
+        except Exception as e:                     # one client's surprise is not the next one's
+            kind, text = "problem", f"couldn't be checked ({type(e).__name__})"
         failed = failed or kind == "problem"
         print(f"{kind}\t{title}\t{text}")
     return 1 if failed else 0

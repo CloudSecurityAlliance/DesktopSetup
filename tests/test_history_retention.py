@@ -67,7 +67,7 @@ class Home:
 
     def tool(self, *args: str, **more: str):
         done = subprocess.run([sys.executable, "-I", str(self.root / TOOL), *args], env=self.env(**more),
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+                              capture_output=True, text=True, encoding="utf-8", timeout=20)
         rows = [line.split("\t", 2) for line in done.stdout.splitlines()]
         expect("Traceback" not in done.stderr, f"it crashed: {done.stderr[-300:]}")
         return done.returncode, {client: (kind, text) for kind, client, text in rows}
@@ -108,13 +108,13 @@ def missing_values_are_set(tools):
 
 def everything_else_is_kept(tools):
     with Home(tools) as h:
-        old = '\ufeff{\r\n    "theme": "caf\u00e9",\r\n    "hooks": {"z": [1, 2.50, null], "a": true}\r\n}\r\n'
+        old = '{\r\n    "theme": "caf\u00e9",\r\n    "hooks": {"z": [1, 2.50, null], "a": true}\r\n}\r\n'
         path = h.write(CLAUDE, old.encode("utf-8"))
         path.chmod(0o640)
         h.write(GEMINI, {"general": {"vimMode": True}, "mcpServers": {"x": {"command": "y"}}})
         h.tool("apply")
         raw = path.read_bytes()
-        expect(raw.startswith(b"\xef\xbb\xbf{\r\n    \"theme\"") and raw.endswith(b"}\r\n"), "the file's own format is lost")
+        expect(raw.startswith(b"{\r\n    \"theme\"") and raw.endswith(b"}\r\n"), "the file's own format is lost")
         expect(b"\n" not in raw.replace(b"\r\n", b""), "mixed line endings")
         expect("caf\u00e9".encode() in raw, "text was turned into escapes")
         expect(list(h.json(CLAUDE)) == ["theme", "hooks", "cleanupPeriodDays"], "keys moved or went")
@@ -169,7 +169,7 @@ def a_shorter_choice_is_raised_only_when_asked(tools):
 
 def what_it_cannot_read_it_leaves(tools):
     bad = [b"{ // a comment\n}", b'{"a": 1, "a": 2}', b"[]", b"{", b"\xff\xfe{}", b'{"x": NaN}',
-           b'{"x": 1e400}', b'{"x": 9007199254740993.0}', b'{"x": "\\ud800"}']
+           b'{"x": 1e400}', b'{"x": 9007199254740993.0}', b'{"x": "\\ud800"}', b"\xef\xbb\xbf{}", b'{"x": 1e' + b"9" * 35 + b"}"]
     values = [{"cleanupPeriodDays": v} for v in ("90", True, 0, -1, None, [], 90.5)]
     for raw in bad + [json.dumps(v).encode() for v in values]:
         with Home(tools, ("claude",)) as h:
@@ -179,7 +179,8 @@ def what_it_cannot_read_it_leaves(tools):
             expect(code == 1 and out["Claude Code"][0] == "problem", f"{raw!r}: {out}")
             expect(path.read_bytes() == raw, f"{raw!r} was changed")
     for value in ({"general": 1}, {"general": {"sessionRetention": []}}, {"general": {"sessionRetention": {"maxAge": "0d"}}},
-                  {"general": {"sessionRetention": {"maxAge": 90}}}, {"general": {"sessionRetention": {"maxAge": "90 days"}}}):
+                  {"general": {"sessionRetention": {"maxAge": 90}}}, {"general": {"sessionRetention": {"maxAge": "9" * 5000 + "d"}}},
+                  {"general": {"sessionRetention": {"enabled": "no"}}}, {"general": {"sessionRetention": {"maxCount": "9"}}}, {"general": {"sessionRetention": {"maxAge": "90 days"}}}):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, value)
             before = path.read_bytes()
@@ -194,13 +195,55 @@ def one_bad_file_does_not_stop_the_other(tools):
         expect(out["Claude Code"][0] == "problem" and out["Gemini CLI"][0] == "done", f"{out}")
 
 
-def a_hard_link_is_left(tools):
+def the_file_stays_the_same_file(tools):
     with Home(tools, ("claude",)) as h:
         path = h.write(CLAUDE, {"theme": "dark"})
         os.link(path, h.root / "managed.json")
+        before = path.stat().st_ino
         _, out = h.tool("apply")
-        expect(out["Claude Code"][0] == "problem" and h.json(CLAUDE) == {"theme": "dark"}, f"{out}")
-        expect(sorted(p.name for p in path.parent.iterdir()) == ["settings.json"], "a temporary file was left behind")
+        expect(out["Claude Code"][0] == "done" and path.stat().st_ino == before, f"another file took its place: {out}")
+        expect(h.json("managed.json") == h.json(CLAUDE) == {"theme": "dark", "cleanupPeriodDays": 90}, "its two names parted")
+        if sys.platform == "darwin":
+            subprocess.run(["/bin/chmod", "+a", "nobody deny read", str(path)], check=True, timeout=10)
+            path.write_text("{}")
+            h.tool("apply")
+            acl = subprocess.run(["/bin/ls", "-le", str(path)], capture_output=True, text=True, timeout=10).stdout
+            expect("deny read" in acl and h.json(CLAUDE) == {"cleanupPeriodDays": 90}, f"its access list went: {acl}")
+
+
+def a_failed_write_puts_it_back(tools):
+    """The disk fills up partway: the first write stores half, the next fails, and the rest work."""
+    fails = """
+import runpy, sys
+tool = runpy.run_path(sys.argv[1])
+real, calls = tool["fill"], []
+class Full:
+    def __init__(self, f): self.f = f
+    def __getattr__(self, name): return getattr(self.f, name)
+    def write(self, b):
+        calls.append(1)
+        if len(calls) == 2: raise OSError(28, "No space left on device")
+        return self.f.write(b[:5] if len(calls) == 1 else b)
+tool["main"].__globals__["fill"] = lambda f, content: real(Full(f), content)
+sys.exit(tool["main"](["apply"]))
+"""
+    with Home(tools, ("claude",)) as h:
+        path = h.write(CLAUDE, b'{"theme":   "dark"}')
+        done = subprocess.run([sys.executable, "-I", "-c", fails, str(h.root / TOOL)], env=h.env(), capture_output=True,
+                              text=True, timeout=60)
+        expect("No space left" in done.stdout and done.returncode == 1, f"{done.stdout}{done.stderr[-300:]}")
+        expect(path.read_bytes() == b'{"theme":   "dark"}', f"the settings were damaged: {path.read_bytes()}")
+
+
+def what_is_not_a_file_or_not_writable_is_left(tools):
+    with Home(tools) as h:
+        (h.root / ".claude").mkdir()
+        os.mkfifo(h.root / CLAUDE)
+        path = h.write(GEMINI, {"a": 1})
+        path.chmod(0o400)
+        _, out = h.tool("apply")
+        expect(out["Claude Code"][0] == out["Gemini CLI"][0] == "problem", f"{out}")
+        expect(path.read_bytes() == b'{"a": 1}', "a read-only file was changed")
 
 
 def what_an_organization_set_is_left(tools):
@@ -220,16 +263,28 @@ def what_an_organization_set_is_left(tools):
             h.write(name, {"general": {"vimMode": True}})
             _, out = h.tool("apply")
             expect(out["Gemini CLI"][0] == "done", f"{name} without the setting: {out}")
+    # The person's own period outranks the defaults, so it is what counts, and not the settings.
+    for name, kind in (("system/system-defaults.json", "short"), ("system/settings.json", "note")):
+        with Home(tools, ("gemini",)) as h:
+            h.write(name, {"general": {"sessionRetention": longer}})
+            h.write(GEMINI, {"general": {"sessionRetention": {"maxAge": "7d"}}})
+            _, out = h.tool("plan")
+            expect(out["Gemini CLI"][0] == kind, f"{name} and the person's own: {out}")
 
 
 def a_minimum_that_turns_deletion_off_is_left(tools):
-    for rule in ({"minRetention": "180d"}, {"minRetention": "8w", "maxAge": "2w"}):
+    for rule in ({"minRetention": "180d"}, {"minRetention": "8w", "maxAge": "2w"}, {"maxAge": "12h"}, {"maxCount": 0}):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule}})
             before = path.read_bytes()
             _, out = h.tool("apply")
             expect(out["Gemini CLI"][0] == "ok" and "every" in out["Gemini CLI"][1], f"{rule}: {out}")
             expect(path.read_bytes() == before, f"{rule} was changed")
+    with Home(tools, ("gemini",)) as h:
+        path = h.write(GEMINI, {"general": {"sessionRetention": {"minRetention": "$KEEP"}}})
+        before = path.read_bytes()
+        _, out = h.tool("apply")
+        expect(out["Gemini CLI"][0] == "note" and path.read_bytes() == before, f"a variable: {out}")
 
 
 def a_count_is_reported(tools):
@@ -303,7 +358,8 @@ def the_step_never_ends_the_run(tools):
 
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
-         one_bad_file_does_not_stop_the_other, a_hard_link_is_left, what_an_organization_set_is_left,
+         one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
+         what_is_not_a_file_or_not_writable_is_left, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -313,12 +369,18 @@ BREAKS = [
     (TOOL, 'and (kind == "set" or raised)', "and True"),
     (TOOL, "if days < DAYS:", "if days != DAYS:"),
     (TOOL, "if hours(age) < DAYS * 24:", "if hours(age) < DAYS:"),
-    (TOOL, "if Settings(system).section(*names[:-1]):", "if False:"),
-    (TOOL, "in gemini_system_files():", "in gemini_system_files()[:1]:"),
     (TOOL, 'os.environ.get("GEMINI_CLI_HOME") or ', ""),
-    (TOOL, 'if hours(rule.get("minRetention")) and', "if False and"),
+    (TOOL, 'if company is system or (company and "maxAge" not in rule):', "if company is system:"),
+    (TOOL, 'if company is system or (company and "maxAge" not in rule):', "if company:"),
+    (TOOL, 'if company is system or (company and "maxAge" not in rule):', 'if company and "maxAge" not in rule:'),
+    (TOOL, 'isinstance(v, str) and "$" in v', "False"),
+    (TOOL, "or (count is not None and count < 1):", "or False:"),
+    (TOOL, "if hours(age) and hours(age) < (hours(least) or 24):", "if False:"),
+    (TOOL, "                    fill(f, self.raw)\n", ""),
+    (TOOL, "if not stat.S_ISREG(os.stat(self.path).st_mode):", "if False:"),
+    (TOOL, "os.open(path, flags, 0o600)", "os.open(path, flags, 0o644)"),
+    (TOOL, "except (ValueError, ArithmeticError, RecursionError):", "except (ValueError, RecursionError):"),
     (TOOL, " + text[text.find(ALSO):] * (ALSO in text)", ""),
-    (TOOL, "if old_file.st_nlink > 1:", "if False:"),
     (TOOL, "if Decimal(repr(value)) != Decimal(text):", "if False:"),
     (TOOL, '    json.dumps(data, ensure_ascii=False).encode("utf-8")', "    pass"),
     (TOOL, " or days != int(days)", ""),
@@ -327,7 +389,6 @@ BREAKS = [
     (TOOL, "object_pairs_hook=unique, ", ""),
     (TOOL, "else 2, ensure_ascii=False", "else 2, ensure_ascii=True"),
     (TOOL, 'if "\\r\\n" in old:', "if False:"),
-    (TOOL, "os.chmod(temp, stat.S_IMODE(old_file.st_mode))", "pass"),
     (TOOL, 'os.environ.get("CLAUDE_CONFIG_DIR") or ', ""),
     (TOOL, "isinstance(days, bool) or ", ""),
     (TOOL, 'if not (shutil.which("claude") or os.path.isdir(folder)):', "if False:"),
@@ -344,7 +405,7 @@ def problems(tools) -> list:
     for case in CASES:
         try:
             case(tools)
-        except (Failed, OSError, KeyError, ValueError) as e:      # a file or line that isn't there
+        except (Failed, OSError, KeyError, ValueError, subprocess.TimeoutExpired) as e:      # a file or line that isn't there
             found.append(f"{case.__name__}: {e}")
     return found
 
