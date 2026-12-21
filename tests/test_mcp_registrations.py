@@ -4959,10 +4959,25 @@ class Rig(object):
         try:
             out, err = p.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
+            stop_group(p)
             raise Failed(f"{script}: the shell run did not finish within {timeout}s")
+        except BaseException:  # CaseTimeout above all: nothing the case started outlives it (#202)
+            stop_group(p)
+            raise
         return p.returncode, out, err
+
+
+def stop_group(p):
+    """Kill the shell run `p` and everything in its group, and wait until they are gone, so that
+    the case's temporary folder can be removed."""
+    for _ in range(100):  # 5 s at most
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:  # nothing left but what is already dead
+            break
+        if p.poll() is not None:
+            time.sleep(0.05)
+    p.communicate()
 
 
 def rig_dir():
@@ -6257,6 +6272,7 @@ def self_test():
             print(f"  ok    {what}: caught by {name}\n          {why[:150]}")
     ok = wiring_self_test() and ok
     ok = case_timeout_self_test() and ok
+    ok = leftovers_self_test() and ok
     print()
     print("self-test " + ("passed" if ok else "FAILED"))
     return 0 if ok else 1
@@ -6279,6 +6295,51 @@ def case_timeout_self_test():
         return True
     print(f"  FAIL  the per-case bound: exit {r.returncode}, named {named}, said {said}, "
           f"{took:.1f}s\n{r.stdout[-400:]}")
+    return False
+
+
+# A case that never ends by itself: a shell that keeps writing to the case's folder, making it again if
+# it is gone, and a child of it that does the same. Run by leftovers_self_test only, in a runner of its own.
+STUCK_CASE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import test_mcp_registrations as m
+
+def stuck():
+    with m.rig_dir() as t:
+        rig = m.Rig(t)
+        d = str(rig.root) + "/busy"
+        write = "while :; do mkdir -p " + d + "; date > " + d + "/$1.$RANDOM; sleep 0.01; done 2>/dev/null"
+        rig.run(m.MAC_ENTRY[0], "set +e; trap '' PIPE; w() { " + write + "; }; w child & w shell")
+
+m.CASES[:] = [stuck]
+sys.exit(m.run_cases())
+"""
+
+
+def leftovers_self_test():
+    """A stopped case takes its shell, that shell's children and its temporary folder with it, and
+    is reported as stopped, not as a crash (#202)."""
+    with tempfile.TemporaryDirectory(prefix="csa-reg-stopped-") as t:
+        t = os.path.realpath(t)
+        r = subprocess.run([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent)],
+                           env=dict(os.environ, CSA_TEST_CASE_TIMEOUT="2", TMPDIR=t),
+                           capture_output=True, text=True, timeout=60)
+        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=30)
+        running = [ln.strip() for ln in ps.stdout.splitlines() if t in ln]
+        for ln in running:
+            try:
+                os.kill(int(ln.split()[0]), signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
+        folders = os.listdir(t)
+    said = "FAIL  stuck: did not finish within 2s" in r.stdout
+    if r.returncode == 1 and said and not running and not folders:
+        print("  ok    a stopped case left no process and no folder")
+        return True
+    print(f"  FAIL  a stopped case: exit {r.returncode}, said {said}, left {len(running)} process(es) and "
+          f"{len(folders)} folder(s)\n{r.stdout[-400:]}{r.stderr[-400:]}")
     return False
 
 

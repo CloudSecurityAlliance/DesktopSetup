@@ -24,20 +24,23 @@ The lists:
 Rules, for each list:
   * DECLARED ONCE: exactly one top-level declaration, not empty (on bash 3.2 under `set -u`,
     iterating an empty array is an unbound-variable exit), every entry well-formed;
-  * NEVER CHANGED: no other line assigns it, indexes into it with `=`, appends to it, unsets it
-    or re-declares it (`CSA_CORE_APPS[5]=…`, `+=`, `unset`, `local`; `$CoreApps += …`,
+  * NEVER CHANGED: no other line assigns it, indexes into it with `=`, appends to it, unsets it,
+    reads into it or re-declares it (`CSA_CORE_APPS[5]=…`, `+=`, `unset`, `local`, `read -a`,
+    `mapfile`; `$CoreApps += …`,
     `$CoreApps[0].Label = …`, `.Add(…)`, `Remove-Variable`);
   * READ BY EVERY CONSUMER: each named rendering - the menu line, the plan loop, the install
     loop, the summary's presence loop, the next steps - is built from the list, checked one by
     one, so deleting one while another in the same function still reads the list is caught;
-  * NO LITERAL INSTALLS: install_core / Install-Core and install_dev / Install-Dev may not call
-    install_cask, install_formula, install_npm_package or Install-WingetPackage with a literal
-    first argument. A new app added that way is not in the list, so the value rule below
-    cannot see it. (install_core's Git and GitHub CLI formulas are not part of the app set,
-    and Windows' Wrangler is npm, outside $DevWingetApps: those calls are allowed.)
+  * NO LITERAL INSTALLS: nothing, anywhere in either script, may call install_cask,
+    install_formula, install_npm_package, Install-WingetPackage or Install-NpmPackage with a
+    literal first argument. A new app added that way is not in the list, so the value rule below
+    cannot see it. The exceptions are the exact lines in ALLOWED_INSTALLS: install_core's Git
+    and GitHub CLI formulas, which are not part of the app set, and Windows' Wrangler, which is
+    npm and outside $DevWingetApps. Each must be there exactly once, so deleting one is reported;
   * NAMED NOWHERE ELSE: no label, cask, package, app bundle, probe or winget Id from a list
-    appears on a code line outside the declarations, except the lines in ALLOWED, each with
-    its reason. An ALLOWED entry that matches no line is itself reported.
+    appears on a code line outside the declarations, except the text of an ALLOWED entry, each
+    with its reason. An entry covers its own words on one line of the function it names: the
+    rest of that line is still searched, and an entry that matches no line, or two, is reported.
 
 How a value is matched - read this before acting on a report. Whole token, case-sensitive, on
 every line that is not a full-line comment. A token boundary is anything except a letter,
@@ -56,8 +59,9 @@ scripts but matches against TODAY's lists, and skips the stale-ALLOWED check):
   The header comments are the sixth copy in each, and are exempt by design: they are summaries,
   and say that the lists below are the source.
 
-What it cannot check: that a list is RIGHT (that is a decision), or that a consumer which reads
-the list renders every entry of it.
+What it cannot check: that a list is RIGHT (that is a decision), that a consumer which reads the
+list renders every entry of it, or an install that avoids the calls above (`brew install` or
+`winget install` written out) or hides the name in a variable first.
 
 Self-tests before it reports, on mutations of the real scripts it must fail and ones it must
 pass; `--self-test` prints each case.
@@ -97,6 +101,7 @@ class Spec:
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
+                re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s['\"]?{n}\b"),
             ]
         else:
             self.shown = "$" + name
@@ -151,23 +156,29 @@ REQUIRED = [
     (WIN, "Show-Summary", "the next steps", "$CoreApps", r"Sign in to \$\(\(\$CoreApps\s*\|"),
 ]
 
-# (script, function, install calls that may not take a literal first argument there).
-LITERAL_INSTALLS = [
-    (MAC, "install_core", r"install_cask"),
-    (MAC, "install_dev", r"install_cask|install_formula|install_npm_package"),
-    (WIN, "Install-Core", r"Install-WingetPackage"),
-    (WIN, "Install-Dev", r"Install-WingetPackage"),
+# The calls that install an app, and may not take a literal first argument anywhere in the script.
+INSTALLERS = {
+    MAC: "install_cask|install_formula|install_npm_package",
+    WIN: "Install-WingetPackage|Install-NpmPackage",
+}
+# (script, function, the whole line, the reason): the literal installs outside the lists by design.
+ALLOWED_INSTALLS = [
+    (MAC, "install_core", 'install_formula "Git" "git"', "Git is not part of the app set"),
+    (MAC, "install_core", 'install_formula "GitHub CLI" "gh"', "nor is the GitHub CLI"),
+    (WIN, "Install-Dev", 'Install-NpmPackage "Wrangler" "wrangler" "wrangler"',
+     "npm, so outside $DevWingetApps by #73's design"),
 ]
 
-# Code lines that may name a listed value, matched by substring, each with its reason.
+# (script, function, text, the reason): code that may name a listed value. It covers that text and
+# nothing else on the line, and must be on exactly one line of that function.
 ALLOWED = [
-    (MAC, "below the v${CSA_NODE_MIN} Wrangler needs",
+    (MAC, "install_node", "below the v${CSA_NODE_MIN} Wrangler needs",
      "install_node names Wrangler as the reason for the Node floor, not as a tool to install"),
-    (MAC, "Run 'aws configure' to set up AWS credentials",
+    (MAC, "summary", "Run 'aws configure' to set up AWS credentials",
      "the AWS CLI's own first-run instruction in the next steps, not a rendering of the list"),
-    (WIN, 'Test-WingetInstalled "Microsoft.VisualStudioCode"',
+    (WIN, "Show-Summary", 'Test-WingetInstalled "Microsoft.VisualStudioCode"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
-    (WIN, 'Write-Host "  AWS CLI ........... $awsVer"',
+    (WIN, "Show-Summary", 'Write-Host "  AWS CLI ........... $awsVer"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
 ]
 
@@ -237,6 +248,22 @@ def function_body(path: str, lines: list[str], name: str) -> list[tuple[int, str
     return None
 
 
+def functions_by_line(path: str, lines: list[str]) -> dict[int, str]:
+    """1-based line number -> the function it is in."""
+    head = re.compile(r"^([A-Za-z_]\w*)\(\)\s*\{" if path == MAC else r"^function\s+([\w-]+)\s*\{")
+    out: dict[int, str] = {}
+    name = None
+    for i, line in enumerate(lines, 1):
+        m = head.match(line)
+        if m:
+            name = m.group(1)
+        elif line.startswith("}"):
+            name = None
+        elif name:
+            out[i] = name
+    return out
+
+
 def token(v: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9_.\-])" + re.escape(v) + r"(?![A-Za-z0-9_.\-])")
 
@@ -277,21 +304,25 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
         elif not any(re.search(pattern, l) for _, l in body if not is_comment(l)):
             out.append(f"{path}: {fn} does not build {what} from `{shown}`")
 
-    for p, fn, calls in LITERAL_INSTALLS:
-        if p != path:
+    where = functions_by_line(path, lines)
+    lit = re.compile(rf"(?<![\w-])(?:{INSTALLERS[path]})\s+(?!\"?\$)\S")
+    for i, line in enumerate(lines, 1):
+        if is_comment(line) or line.startswith("function ") or not lit.search(line):
             continue
-        lit = re.compile(rf"\b(?:{calls})\s+(?!\"?\$)\S")
-        for i, line in function_body(path, lines, fn) or []:
-            if not is_comment(line) and lit.search(line):
-                out.append(f"{path}:{i}: {fn} installs by a literal call, not from the list: "
-                           f"{line.strip()[:100]}")
+        fn = where.get(i, "the top level")
+        if not any((path, fn, line.strip()) == entry[:3] for entry in ALLOWED_INSTALLS):
+            out.append(f"{path}:{i}: {fn} installs by a literal call, not from the list: "
+                       f"{line.strip()[:100]}")
 
-    allowed = [(s, why) for p, s, why in ALLOWED if p == path]
     pats = [(v, token(v)) for v in owner]
     for i, line in enumerate(lines, 1):
-        if i in exempt or is_comment(line) or any(s in line for s, _ in allowed):
+        if i in exempt or is_comment(line):
             continue
-        hits = [v for v, pat in pats if pat.search(line)]
+        rest = line
+        for p, fn, s, _ in ALLOWED:
+            if p == path and fn == where.get(i):
+                rest = rest.replace(s, " ", 1)
+        hits = [v for v, pat in pats if pat.search(rest)]
         if hits:
             lists = ", ".join(sorted({f"`{owner[h]}`" for h in hits}))
             out.append(f"{path}:{i}: names {', '.join(repr(h) for h in hits)} outside {lists}: "
@@ -300,10 +331,16 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
 
 
 def stale_allowed(texts: dict[str, str]) -> list[str]:
+    """Every exception that is not in its function exactly once."""
     out = []
-    for path, s, _ in ALLOWED:
-        if not any(s in l for l in texts[path].splitlines() if not is_comment(l)):
-            out.append(f"{path}: ALLOWED entry {s!r} matches no line - remove it")
+    for what, entries, whole in (("ALLOWED", ALLOWED, False),
+                                 ("ALLOWED_INSTALLS", ALLOWED_INSTALLS, True)):
+        for path, fn, s, _ in entries:
+            body = function_body(path, texts[path].splitlines(), fn) or []
+            n = sum((l.strip() == s) if whole else (s in l) for _, l in body if not is_comment(l))
+            if n != 1:
+                count = "no line" if n == 0 else f"{n} lines"
+                out.append(f"{path}: {what} entry {s!r} matches {count} of {fn}, not one")
     return out
 
 
@@ -424,6 +461,40 @@ def self_test(verbose: bool) -> bool:
     case("Windows' literal Wrangler npm install in Install-Dev is not a literal-install problem",
          WIN, win, None)
 
+    # The changes review of #196 made and this check let through (#198).
+    git, wrangler = '  install_formula "Git" "git"\n', '    Install-NpmPackage "Wrangler" "wrangler" "wrangler"\n'
+    for label, path, text, expect in [
+        ("a literal formula in install_core", MAC,
+         swap(mac, git, git + '  install_formula "Terraform" "terraform"\n'),
+         ["install_core installs by a literal call"]),
+        ("a literal cask in main", MAC, swap(mac, "\nmain() {\n", '\nmain() {\n  install_cask "Notion" "notion" "Notion"\n'),
+         ["main installs by a literal call"]),
+        ("a literal cask outside any function", MAC, mac + '\ninstall_cask "Notion" "notion" "Notion"\n',
+         ["the top level installs by a literal call"]),
+        ("a second install on an allowed line", MAC,
+         swap(mac, git, '  install_formula "Git" "git"; install_cask "Notion" "notion" "Notion"\n'),
+         ["install_core installs by a literal call", "matches no line of install_core"]),
+        ("an allowed install in another function", MAC, swap(mac, "\nmain() {\n", "\nmain() {\n" + git),
+         ["main installs by a literal call"]),
+        ("an allowed install made twice", MAC, swap(mac, git, git + git), ["matches 2 lines of install_core"]),
+        ("a new npm package in Install-Dev", WIN,
+         swap(win, wrangler, wrangler + '    Install-NpmPackage "Vercel" "vercel" "vercel"\n'),
+         ["Install-Dev installs by a literal call"]),
+        ("the Windows Wrangler install deleted", WIN, swap(win, wrangler, ""), ["matches no line of Install-Dev"]),
+        ("an allowed text in another function", WIN,
+         swap(win, "\nfunction Show-Preflight {\n",
+              '\nfunction Show-Preflight {\n    $x = Test-WingetInstalled "Microsoft.VisualStudioCode"\n'),
+         ["names 'Microsoft.VisualStudioCode'"]),
+        ("an allowed text on a second line", WIN,
+         swap(win, "\nfunction Show-Summary {\n",
+              '\nfunction Show-Summary {\n    $x = Test-WingetInstalled "Microsoft.VisualStudioCode"\n'),
+         ["matches 2 lines of Show-Summary"]),
+        ("an app added to an allowed line", MAC,
+         swap(mac, "Run 'aws configure' to set up AWS credentials", "Run 'aws configure' to set up AWS credentials, then Slack"),
+         ["names 'Slack'"]),
+    ]:
+        case(f"{label} is reported", path, text, expect)
+
     # A consumer that stops reading the list for one rendering, while another still does.
     case("summary's presence loop deleted (the next steps still read the list) is reported", MAC,
          cut(mac, r'^  for entry in "\$\{CSA_CORE_APPS\[@\]\}"; do\n    IFS=: read -r label _ '
@@ -447,6 +518,10 @@ def self_test(verbose: bool) -> bool:
         ("an append, CSA_CORE_APPS+=(…)", MAC, 'CSA_CORE_APPS+=("Notion:notion:Notion")'),
         ("a local re-declaration", MAC, 'local CSA_CORE_APPS=("Notion:notion:Notion")'),
         ("a readonly re-declaration", MAC, "readonly CSA_DEV_TOOLS"),
+        ("read -ra into the list", MAC, 'IFS=, read -ra CSA_CORE_APPS <<< "$x"'),
+        ("read -r -a into the list", MAC, 'read -r -a CSA_DEV_TOOLS <<< "$x"'),
+        ("mapfile into the list", MAC, 'mapfile -t CSA_CORE_APPS < "$x"'),
+        ("readarray into the list", MAC, 'readarray -t "CSA_DEV_TOOLS" < "$x"'),
     ]:
         case(f"{label} is reported", path, real[path] + tail_fn.replace("{}", line),
              ["assigned or changed outside its one declaration"])
@@ -462,7 +537,8 @@ def self_test(verbose: bool) -> bool:
         case(f"{label} is reported", WIN, win + "\nfunction F {\n    " + line + "\n}\n",
              ["assigned or changed outside its one declaration"])
     case("reading an element is not a change", MAC,
-         mac + '\nf() {\n  local first="${CSA_CORE_APPS[0]}" n=${#CSA_DEV_TOOLS[@]}\n}\n', None)
+         mac + '\nf() {\n  local first="${CSA_CORE_APPS[0]}" n=${#CSA_DEV_TOOLS[@]}\n'
+               '  read -r first <<< "${CSA_CORE_APPS[0]}"\n}\n', None)
 
     # The lists themselves.
     core = re.search(r"^CSA_CORE_APPS=\(\n(?:.*\n)*?\)\n", mac, re.M).group(0)
@@ -528,7 +604,7 @@ def main(argv: list[str]) -> int:
         return 1
     print(f"app lists{where}: {len(LISTS)} lists, each declared once and never changed, read by "
           f"every consumer, installed only from the list, and named nowhere else "
-          f"({len(ALLOWED)} ALLOWED lines, all still present).")
+          f"({len(ALLOWED) + len(ALLOWED_INSTALLS)} exceptions, each there exactly once).")
     return 0
 
 
