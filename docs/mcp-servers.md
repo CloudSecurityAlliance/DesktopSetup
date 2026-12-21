@@ -30,7 +30,7 @@ Official MCP docs per tool:
 
 **Hosted MCP URL:** `https://mcp.airtable.com/mcp`  
 **Maintained by:** Airtable  
-**Auth:** Personal Access Token (PAT)  
+**Auth:** browser sign-in (OAuth), or a Personal Access Token (PAT)  
 **Get token:** https://airtable.com/account/security → Personal Access Tokens → Create token  
 **Official docs:** https://support.airtable.com/docs/using-the-airtable-mcp-server  
 **Claude connector page:** https://claude.com/connectors/airtable  
@@ -45,7 +45,46 @@ claude mcp add --transport http airtable https://mcp.airtable.com/mcp \
 
 ### Codex CLI
 
-No clean CLI path — token cannot be inlined via `codex mcp add`. Write directly to `~/.codex/config.toml`:
+**Browser sign-in, with no PAT to configure.** Put this in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.airtable]
+url = "https://mcp.airtable.com/mcp"
+```
+
+Then sign in with dynamic client registration (DCR):
+
+```bash
+codex mcp login airtable --oauth-client-registration dcr
+```
+
+**Why the flag.** On macOS with Codex CLI 0.166.0, a plain `codex mcp login airtable` was refused by
+Airtable's sign-in page, and Codex's `/mcp` kept showing `airtable: authentication required (0 tools)`:
+
+> This third-party app failed to properly construct a request to Airtable: invalid client_id or
+> mismatched redirect_uri
+
+If you see that, cancel the waiting login with Ctrl+C and run the command above. Removing the Airtable
+plugin and its marketplace didn't fix it. The flag applies to that one login, so if the error comes back
+at a later sign-in, use it again.
+
+**Check that it works:**
+
+1. Restart Codex.
+2. Run `/mcp` and check that `airtable` lists its tools.
+3. Ask for something small and read-only, such as the names of your bases.
+
+**What was tested:** the sign-in with the flag worked on that Mac on 2026-10-30. Steps 2 and 3
+weren't checked then, and Windows hasn't been tested. The likely cause is the registration method
+Codex picks by default, but that isn't confirmed ([#174](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/174)).
+
+**With a PAT instead.** Keep the token in an environment variable that Codex can see, and give Codex its name:
+
+```bash
+codex mcp add airtable --url https://mcp.airtable.com/mcp --bearer-token-env-var AIRTABLE_PAT
+```
+
+Or write the token into `~/.codex/config.toml`, where it is stored as plain text:
 
 ```toml
 [mcp_servers.airtable]
