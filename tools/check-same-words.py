@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""A step that both platforms run says the same thing on both (#111).
+
+check-parity.py proves that a step exists on macOS and on Windows. It can't see that the two copies
+tell people different things, and twice they did, with CI green: macOS took nine lines out of the
+ai-tools summary and Windows kept printing them, and Windows never said that Git has no name and email
+set. This compares the words.
+
+For every pair of steps in check-parity.py's EQUIV, each phrase one platform prints must be somewhere
+in the other platform's copy of that step. A phrase is what is left of a printed string between its
+variables, split at `: `, `; `, `. `, `, ` and ` (`; case and punctuation don't count, so a dash may be
+`—` in bash and `--` in PowerShell. The other side is searched whole, so it may build the same sentence
+from other pieces.
+
+A real difference is declared, with its reason:
+  * ONE_SIDED: this phrase, in this step, belongs to one platform.
+  * DIFFERENT: the whole step says different things, because it does different things.
+A declaration that no longer matches a difference is reported, so neither list can go stale. A new step
+is compared from the start.
+
+What it can't see: a phrase that a step gets from another function it calls (the to-do list's own
+wording, for one), whether a phrase is printed under the same condition on both sides, and a phrase of
+three letters or fewer.
+
+    python3 tools/check-same-words.py [--self-test] [--rev <git-rev>]
+
+`--self-test` (ADR-005) breaks the rule on purpose. Validated with `--rev e12559a~1`, the commit before
+Windows got macOS's shorter summary: it names the lines #111 found by hand.
+"""
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MAC, WIN = "macOS", "Windows"
+
+PACKAGES = "Homebrew and winget install, detect and explain things differently"
+DIFFERENT = {
+    "check_running_tools": "Windows stops, because a running client holds its files open; macOS carries on",
+    "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks its rows",
+    "install_node": PACKAGES,
+    "install_uv": PACKAGES,
+    "install_python": "Windows also has to reject Microsoft Store stubs and fall back to winget",
+    "install_doc_toolchain": PACKAGES,
+    "install_doc_python_deps": "Windows has no ~/.default_venv (#183)",
+    "install_git": PACKAGES,
+    "install_gh": PACKAGES,
+    "install_1password": PACKAGES,
+    "install_1password_cli": PACKAGES,
+    "install_claude_desktop": "Windows downloads Anthropic's installer; macOS uses a cask",
+    "install_chatgpt": "Windows installs from the Microsoft Store; macOS uses a cask",
+    "install_gemini_desktop": "macOS needs Apple silicon, and has another app called Gemini to avoid",
+    "install_copilot_desktop": "macOS moves the Homebrew copy to Microsoft's own; Windows uses the Store",
+    "install_claude": "macOS moves old Homebrew and npm installs to the native one",
+    "setup_claude_env": "macOS writes shell files; Windows sets a user variable",
+    "snapshot": "macOS records far more: Homebrew, casks, npm and pip",
+    "update_brew": PACKAGES,
+    "update_npm": "macOS also repairs an npm that Homebrew doesn't own",
+    "update_pip": "macOS leaves the pinned packages to the Default venv step",
+}
+
+# Reasons used more than once below.
+RELOAD = "macOS changes the shell's PATH, so it says how to reload it; Windows refreshes it in place"
+VERSIONS = "macOS builds this from CSA_DEV_TOOLS; Windows writes it out (#73)"
+RESTORE = "how to put a version back, with each platform's own commands"
+BREW = "Homebrew is macOS's own package manager"
+COMMAND = "each platform's own command"
+BANNER = ("important", "to use the newly installed tools", "either", "open a new terminal window or tab",
+          "reload your current session")
+# (the macOS script, or * for every one; the step; the platform that says it) -> {phrase: reason}
+ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
+    ("*", "install_plugins", MAC): {
+        "update plugin marketplace repo": "names a variable in the script, which Windows calls $PluginMarketplaceRepos"},
+    ("*", "setup_csa_internal_tools", MAC): {
+        "see above": "Windows prints the error on the same line instead"},
+    ("*", "summary", MAC): {"homebrew": BREW},
+    ("macos-ai-tools.sh", "summary", MAC): {
+        "standard build": "Windows doesn't look for a free-threaded Python",
+        "see the warnings above": "Windows leaves the row out when it finds no Python",
+        "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
+        **dict.fromkeys(BANNER, RELOAD)},
+    ("macos-ai-tools.sh", "summary", WIN): {
+        "open a new terminal window for claude code no flicker to take effect in future sessions":
+            "on macOS the banner about reloading the shell covers it"},
+    ("macos-ai-tools.sh", "csa_show_todo_list", WIN): {
+        "0 thing 1": "a PowerShell format string; macOS says it in printf"},
+    ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
+    ("macos-work-tools.sh", "summary", MAC): {
+        "your path has been updated": RELOAD, "source / zshrc": RELOAD,
+        "s curl fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
+        "macos ai tools sh bash c": COMMAND,
+        **dict.fromkeys(BANNER, RELOAD)},
+    ("macos-work-tools.sh", "summary", WIN): {
+        "vs code": VERSIONS, "aws cli": VERSIONS, "wrangler": VERSIONS,
+        "irm https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
+        "windows ai tools ps1 iex": COMMAND},
+    ("macos-update.sh", "sync_plugin_marketplaces", MAC): dict.fromkeys(
+        ("refreshing plugin marketplaces", "marketplace update failed", "continuing"),
+        "windows-update.ps1 does the refresh, in the same words, in Main"),
+    ("macos-update.sh", "summary", MAC): {
+        "brew install formula version": RESTORE, "python3 m pip install r": RESTORE},
+    ("macos-update.sh", "summary", WIN): {
+        "winget install id package version version": RESTORE, "python m pip install r": RESTORE},
+}
+
+
+def load_parity():
+    spec = importlib.util.spec_from_file_location("check_parity", ROOT / "tools" / "check-parity.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PARITY = load_parity()
+PRINTS = {
+    MAC: re.compile(r"(?:^|[;&|{]|\b(?:then|else|do|if|elif)\b|\))\s*!?\s*"
+                    r"(?:echo|info|success|warn|abort|printf|csa_todo_add|confirm|read)\b"),
+    WIN: re.compile(r"\b(?:Write-(?:Host|Info|Success|Warn|Err)|Add-CsaTodo|Confirm-Step|Read-Host|Abort)\b"),
+}
+STRING = re.compile(r'"((?:[^"\\`]|\\.|`.)*)"|\'([^\']*)\'')
+VARIABLE = re.compile(r"\$\{[^}]*\}|\$\w+(?::\w+)?(?:\.\w+)*|%-?[0-9]*[sd]|\\n|`n|\\033\[[0-9;]*m|\s--?\s|[—║╔╗╚╝═]")
+BREAK = re.compile(r"[:;.,]\s|\s\(|[:;.,)]*$")
+
+
+def words(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9/]+", " ", text.lower()).split())
+
+
+def without_calls(line: str) -> str:
+    """The line with every `$( ... )` blanked, nested ones too: quotes in there end no string."""
+    out, i = [], 0
+    while i < len(line):
+        if line.startswith("$(", i) and (i == 0 or line[i - 1] not in "\\`"):
+            depth, i = 1, i + 2
+            while i < len(line) and depth:
+                depth += {"(": 1, ")": -1}.get(line[i], 0)
+                i += 1
+            out.append("$_ ")
+        else:
+            out.append(line[i])
+            i += 1
+    return "".join(out)
+
+
+def body(text: str, step: str, side: str) -> list[str]:
+    head = rf"^{re.escape(step)}\(\)\s*\{{\n" if side == MAC else rf"^function {re.escape(step)}\s*\{{\n"
+    m = re.search(head + r"(.*?)^\}", text, re.S | re.M)
+    return [l for l in m.group(1).splitlines() if not l.lstrip().startswith("#")] if m else []
+
+
+def phrases(lines: list[str], side: str) -> list[str]:
+    out: dict[str, None] = {}
+    for line in lines:
+        if not PRINTS[side].search(line):
+            continue
+        for double, single in STRING.findall(without_calls(line)):
+            for part in VARIABLE.split((double or single).replace('\\"', '"').replace('`"', '"')):
+                for piece in BREAK.split(part):
+                    phrase = words(piece)
+                    if len(phrase) > 3:
+                        out[phrase] = None
+    return list(out)
+
+
+def compare(mac: list[str], win: list[str]) -> list[tuple[str, str]]:
+    """(the platform that says it, the phrase) for everything the other one doesn't say."""
+    found = []
+    for side, ours, theirs in ((MAC, mac, win), (WIN, win, mac)):
+        said = f" {words(' '.join(theirs))} "
+        found += [(side, p) for p in phrases(ours, side) if f" {p} " not in said]
+    return found
+
+
+def check(files: dict[str, str], one_sided, different) -> list[str]:
+    found: list[str] = []
+    used, still_differ, seen = set(), set(), set()
+    for mac_name, win_name in PARITY.PAIRS.items():
+        mac, win = files[mac_name], files[win_name]
+        for step in PARITY.steps(mac, bash=True) or []:
+            other = PARITY.EQUIV.get(step)
+            if other is None or not body(win, other, WIN):
+                continue                                    # check-parity.py's to report
+            seen.add(step)
+            differences = compare(body(mac, step, MAC), body(win, other, WIN))
+            if step in different:
+                if differences:
+                    still_differ.add(step)
+                continue
+            for side, phrase in differences:
+                keys = [k for k in ((mac_name, step, side), ("*", step, side)) if phrase in one_sided.get(k, {})]
+                if keys:
+                    used.update((*k, phrase) for k in keys)
+                    continue
+                says, silent = (mac_name, win_name) if side == MAC else (win_name, mac_name)
+                name = step if side == MAC else other
+                found.append(f'{says}: {name} says "{phrase}", and {silent} doesn\'t')
+    for step in sorted(set(different) - still_differ):
+        why = "says the same on both platforms now" if step in seen else "is no shared step"
+        found.append(f"DIFFERENT `{step}` {why} - remove it")
+    for (mac_name, step, side), entries in one_sided.items():
+        found += [f'ONE_SIDED {mac_name} {step} ({side}) "{p}" matches no difference - remove it'
+                  for p in entries if (mac_name, step, side, p) not in used]
+    return found
+
+
+def read_all(rev: str | None) -> dict[str, str]:
+    out = {}
+    for name in [n for pair in PARITY.PAIRS.items() for n in pair]:
+        if rev is None:
+            out[name] = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        else:
+            got = subprocess.run(["git", "show", f"{rev}:scripts/{name}"], cwd=ROOT, capture_output=True,
+                                 text=True, encoding="utf-8")
+            if got.returncode:
+                raise SystemExit(f"cannot read {name} at {rev}: {got.stderr.strip()}")
+            out[name] = got.stdout.replace("\r\n", "\n")
+    return out
+
+
+def self_test() -> int:
+    real = read_all(None)
+    missed = 0
+
+    def case(what: str, expect: str | None, edits=(), one_sided=ONE_SIDED, different=DIFFERENT) -> None:
+        nonlocal missed
+        files = dict(real)
+        for name, old, new in edits:
+            if old not in files[name]:
+                raise SystemExit(f"self-test fixture is stale: {name} no longer holds {old!r}")
+            files[name] = files[name].replace(old, new, 1)
+        got = check(files, one_sided, different)
+        good = not got if expect is None else any(expect in line for line in got)
+        missed += not good
+        print(f"  {'ok  ' if good else 'FAIL'}  {what}" + ("" if good else f": {got}"))
+
+    ai, win_ai, work = "macos-ai-tools.sh", "windows-ai-tools.ps1", "windows-work-tools.ps1"
+    learn = '    Write-Info "Learn Claude Code in your terminal:"\n'
+    identity = "        Write-Host '  - Configure Git identity: git config --global user.name \"Your Name\"'\n"
+    case("the real scripts pass", None)
+    case("a line Windows kept after macOS dropped it (#111)", 'says "npm update g update the clis"',
+         [(win_ai, learn, '    Write-Host "  npm update -g        update the CLIs"\n' + learn)])
+    case("a line only macOS has (Windows and the Git identity)", 'says "configure git identity"',
+         [(work, identity, "")])
+    case("a phrase that is there in a comment only", 'says "configure git identity"',
+         [(work, identity, "        # Configure Git identity: git config --global user.name\n")])
+    case("one word changed", "one feature at a clock", [(win_ai, "one feature at a time", "one feature at a clock")])
+    case("a warning in a step that said the same", "gemini went missing",
+         [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Gemini went missing"\n')])
+    case("a printed line after a test on the same line", "gemini went missing",
+         [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  [[ -n "$x" ]] || warn "Gemini went missing"\n')])
+    case("case, dashes, quotes and a comment don't count", None,
+         [(win_ai, learn, '    # npm update -g\n    Write-Info "LEARN Claude Code -- in your terminal:"\n'),
+          (ai, "Learn Claude Code in your terminal:", "Learn Claude Code — in your terminal:")])
+    case("a new shared step is compared without being listed", "Install-GH says",
+         different={k: v for k, v in DIFFERENT.items() if k != "install_gh"})
+    case("a DIFFERENT step that says the same", "DIFFERENT `install_codex` says the same",
+         different={**DIFFERENT, "install_codex": "x"})
+    case("a DIFFERENT step that is gone", "DIFFERENT `install_fax` is no shared step",
+         different={**DIFFERENT, "install_fax": "x"})
+    case("a ONE_SIDED phrase that is gone", '"fax" matches no difference',
+         one_sided={**ONE_SIDED, (ai, "install_gemini", MAC): {"fax": "x"}})
+    print(f"self-test {'FAILED' if missed else 'passed'}")
+    return 1 if missed else 0
+
+
+def main(argv: list[str]) -> int:
+    if "--self-test" in argv:
+        return self_test()
+    files = read_all(argv[argv.index("--rev") + 1] if "--rev" in argv else None)
+    found = check(files, ONE_SIDED, DIFFERENT)
+    if "--rev" in argv:
+        found = [line for line in found if not line.startswith(("DIFFERENT", "ONE_SIDED"))]
+    for line in found:
+        print(line)
+    if found:
+        print(f"\n{len(found)} difference(s) in what the platforms say. Make them say the same, or declare the "
+              "difference in tools/check-same-words.py with its reason.")
+        return 1
+    print(f"shared steps say the same on both platforms; {len(DIFFERENT)} steps and "
+          f"{sum(map(len, ONE_SIDED.values()))} phrases differ, each with a reason.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

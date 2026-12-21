@@ -96,7 +96,7 @@ scripts/
   csa-history-retention.py   # 90 days of AI conversation history, fetched from HEAD at runtime (both platforms)
 tools/
   check-all.sh               # everything CI runs, locally, in one command
-  check-*.py                 # fourteen repo-specific checks; all fourteen also run in CI
+  check-*.py                 # fifteen repo-specific checks; all fifteen also run in CI
   sweep-csa-sources.sh       # weekly drift sweep (network + gh; NOT in check-all.sh)
 tests/
   test_*.py                  # seventeen standalone executables — run one directly with python3
@@ -645,6 +645,13 @@ Worth knowing individually:
   `PLATFORM_ONLY` or `PER_PAIR` with a reason, and **an allowlist entry matching nothing is
   itself reported** — an exception for a step that no longer exists has stopped checking without
   failing. Run against the scripts before #69 it reports exactly the three gaps that shipped.
+- **`check-same-words.py`** — one level down from parity: a step both platforms run must **say the
+  same** on both ([#111](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/111)). Each phrase
+  one side prints must be in the other's copy of the step. A phrase that belongs to one platform goes in
+  `ONE_SIDED`, a step that does different things in `DIFFERENT`, each with a reason, and an entry that
+  no longer matches a difference is reported. A new shared step is compared from the start. When it
+  fails, change the wording so both agree; declaring a difference is for when they really do different
+  things. It doesn't see a phrase a step gets from another function, or the condition it is printed under.
 - **`check-app-lists.py`** — the third kind of duplication: repeated *data* within one
   script. Each work-tools script declares its app sets once: on macOS `CSA_CORE_APPS`
   (`label:cask:app-bundle`) and `CSA_DEV_TOOLS` (`label:kind:package:probe`, kind

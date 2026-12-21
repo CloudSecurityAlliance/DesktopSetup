@@ -3589,7 +3589,6 @@ summary() {
   fi
 
   echo ""
-  info "Next steps:"
   # Only what somebody has to DO, and only when they have to do it. Three lines telling
   # people to run a command named after the tool ("Run 'claude' to start Claude Code") are
   # not next steps, and the npm-update advice competed with the answer that actually
@@ -3611,11 +3610,10 @@ summary() {
       || warn "Turn on the 1Password CLI integration: 1Password > Settings > Developer > \"Integrate with 1Password CLI\", then restart it"
   fi
   echo ""
-  echo "  To refresh plugin marketplaces:"
-  echo "    claude plugin marketplace update"
+  info "Reference:"
+  echo "  claude plugin marketplace update   refresh the plugin marketplaces"
   echo "  (auto-update per marketplace is opt-in — toggle from /plugin in Claude Code)"
-  echo ""
-  echo "  Claude Code updates itself automatically."
+  echo "  Claude Code updates itself; re-run this installer for everything else."
   echo ""
   info "Learn Claude Code in your terminal:"
   echo "  /powerup  — interactive lessons with animated demos, one feature at a time"

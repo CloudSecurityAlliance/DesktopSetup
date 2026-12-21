@@ -90,6 +90,8 @@ check python3 tools/check-shell-tail-conditionals.py
 
 step "every macOS script has a Windows counterpart with matching steps"
 check python3 tools/check-parity.py
+check python3 tools/check-same-words.py
+check python3 tools/check-same-words.py --self-test
 
 # Self-tests before it reports (exit 2 if the self-test fails); --self-test prints each case.
 step "each work-tools script names its app sets once, and every consumer reads them"

@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T01:38Z"
+SCRIPT_VERSION="2026-12-22T02:00Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -811,7 +811,7 @@ install_npm_package() {
 }
 
 install_core() {
-  info "Installing core tools"
+  info "Installing core apps"
   echo ""
 
   install_formula "Git" "git"

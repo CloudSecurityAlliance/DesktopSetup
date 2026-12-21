@@ -164,6 +164,10 @@ jobs:
 
       - name: Every macOS script has a Windows counterpart with matching steps
         run: python3 tools/check-parity.py
+      - name: Steps both platforms run say the same on both (#111)
+        run: |
+          python3 tools/check-same-words.py
+          python3 tools/check-same-words.py --self-test
 
       - name: Each work-tools script names its app sets once, and every consumer reads them (#78)
         run: python3 tools/check-app-lists.py

@@ -1821,7 +1821,7 @@ sync_plugin_marketplaces() {
     done
 
     if [[ ${#added[@]} -gt 0 ]]; then
-      success "Registered new plugin marketplaces:"
+      success "Registered Claude Code plugin marketplaces:"
       printf '  + %s\n' "${added[@]}"
     fi
     if [[ ${#failed[@]} -gt 0 ]]; then
