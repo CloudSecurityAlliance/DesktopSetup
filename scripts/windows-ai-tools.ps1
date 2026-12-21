@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T23:35Z"
+$ScriptVersion = "2026-12-21T23:43Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2880,40 +2880,40 @@ function Show-Summary {
 # Runs the tool and returns one object per line it printed, or $null when it can't be run.
 function Invoke-CsaHistoryTool {
     param([string[]]$ToolArgs)
-    $python = $null
-    if (Has-Command uv) {
-        $found = Invoke-NativeCapture { uv python find ">=3.9" }
-        if ($found.ExitCode -eq 0 -and $found.Output) { $python = ($found.Output -split "`r?`n")[-1].Trim() }
-    }
-    if (-not $python) {
-        # A python.exe under WindowsApps may only open the Microsoft Store, so it is not tried.
-        $python = Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
-            Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1 -ExpandProperty Source
-    }
-    if (-not $python) { return $null }
-    $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
+    # uv and the tool both write UTF-8, and PowerShell would read it in the console's code page (cp437),
+    # which garbles any letter outside ASCII in a path: Python's own, or the copy a failed write leaves.
+    $encoding = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
     try {
-        Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-        # The tool writes UTF-8, and PowerShell would read it in the console's code page (cp437), which
-        # garbles any letter outside ASCII in a path it names, such as the copy a failed write leaves.
-        $encoding = [Console]::OutputEncoding
-        try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
-        try {
-            $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
-        } finally {
-            try { [Console]::OutputEncoding = $encoding } catch { }
+        $python = $null
+        if (Has-Command uv) {
+            $found = Invoke-NativeCapture { uv python find ">=3.9" }
+            if ($found.ExitCode -eq 0 -and $found.Output) { $python = ($found.Output -split "`r?`n")[-1].Trim() }
         }
-    } catch {
-        return $null
+        if (-not $python) {
+            # A python.exe under WindowsApps may only open the Microsoft Store, so it is not tried.
+            $python = Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+                Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1 -ExpandProperty Source
+        }
+        if (-not $python) { return $null }
+        $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
+        try {
+            Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+            $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
+        } catch {
+            return $null
+        } finally {
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+        }
+        $rows = @($result.Output -split "`r?`n" | ForEach-Object {
+            $part = $_ -split "`t", 3
+            if ($part.Count -eq 3) { [pscustomobject]@{ Kind = $part[0]; Client = $part[1]; Text = $part[2] } }
+        })
+        if ($rows.Count -eq 0 -and $result.ExitCode -ne 0) { return $null }
+        return ,$rows
     } finally {
-        Remove-Item $file -Force -ErrorAction SilentlyContinue
+        try { [Console]::OutputEncoding = $encoding } catch { }
     }
-    $rows = @($result.Output -split "`r?`n" | ForEach-Object {
-        $part = $_ -split "`t", 3
-        if ($part.Count -eq 3) { [pscustomobject]@{ Kind = $part[0]; Client = $part[1]; Text = $part[2] } }
-    })
-    if ($rows.Count -eq 0 -and $result.ExitCode -ne 0) { return $null }
-    return ,$rows
 }
 
 function Show-CsaHistoryPreview {

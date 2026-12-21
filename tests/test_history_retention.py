@@ -196,10 +196,11 @@ def what_it_cannot_read_it_leaves(tools):
 
 
 def rules_without_a_period_are_left(tools):
-    """A rule that sets `enabled` or `maxCount` but no period means 30 days to Gemini CLI 0.35.0 and
+    """A rule that sets `enabled` or `maxCount` but no period means 30 days to Gemini CLI 0.33.0 and
     later, and no deletion by age to older ones, so adding a period is left to the user. Rules that
     set neither are safe to give one: older versions have deletion off by default."""
     for rule, kind in (({"enabled": True}, "note"), ({"maxCount": 200}, "note"),
+                       ({"enabled": True, "maxCount": 5, "minRetention": "60d"}, "note"),
                        ({"enabled": True, "maxCount": 200}, "note"), ({"minRetention": "2d"}, "done"), ({}, "done")):
         with Home(tools, ("gemini",)) as h:
             path = h.write(GEMINI, {"general": {"sessionRetention": rule}})
@@ -207,7 +208,7 @@ def rules_without_a_period_are_left(tools):
             _, out = h.tool("apply")
             got = out["Gemini CLI"]
             if kind == "note":
-                expect(got[0] == "note" and "0.35.0" in got[1] and path.read_bytes() == before, f"{rule}: {got}")
+                expect(got[0] == "note" and "0.33.0" in got[1] and path.read_bytes() == before, f"{rule}: {got}")
             else:
                 expect(got[0] == "done" and h.json(GEMINI)["general"]["sessionRetention"] == {**rule, "maxAge": "90d"},
                        f"{rule}: {got}, {h.json(GEMINI)}")

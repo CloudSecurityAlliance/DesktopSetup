@@ -816,9 +816,9 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   Gemini CLI reads its own way (`"false"`, `"9"`).
 - **Only `maxAge` is written, never `enabled`, and only where the rules set neither `enabled` nor
   `maxCount`.** Gemini CLI merges the user's group with its own defaults, so `maxAge` alone is
-  enough. Gemini CLI 0.35.0 turned deletion on by default and gave it 30 days in the same change;
+  enough. Gemini CLI 0.33.0 turned deletion on by default and gave it 30 days in the same change;
   every version before that has it off, so there a period changes nothing. Rules that set `enabled`
-  or `maxCount` without a period are another matter: 30 days to 0.35.0 and later, no deletion by
+  or `maxCount` without a period are another matter: 30 days to 0.33.0 and later, no deletion by
   age to older versions, which can share the same file (two Node versions under nvm, say). Adding
   a period there would start deleting for the older one, so those are left with a note. The step
   doesn't look at which version is installed: a command can lead to another package than the one
@@ -832,7 +832,7 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   list and links on both platforms, and a failed swap on Windows can lose the file itself. A copy of
   what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
   is put back and the copy removed; if putting it back fails too, the run says the file may be damaged
-  and names the copy. On Windows the output is read as UTF-8 for this one call, so a user folder
+  and names the copy. On Windows, uv's output and the tool's are read as UTF-8, so a user folder
   with letters outside ASCII is named as it is. It is opened without waiting, and refused unless it is an ordinary file, so a
   FIFO can't hold the run. A new file is written whole under another name and hard-linked into place,
   which never replaces one that appeared meanwhile.
@@ -843,7 +843,10 @@ with someone's settings: it cuts nesting off at two levels by default and reform
 - **Accepted:** an edit by another program in the instant between the last look at the file and the
   write is lost, and a power cut in that instant can leave the file damaged. On macOS and Linux a write
   by its owner clears a set-user-ID bit on the file, which a settings file has no reason to carry. A run
-  killed partway through a write leaves the copy in the temporary folder without naming it. On Windows,
+  killed partway through a write leaves the copy in the temporary folder without naming it. A
+  system-defaults file named only in Gemini CLI's own `.env` files isn't read. Gemini CLI before
+  0.25.0 ignores `GEMINI_CLI_HOME`, so with that set, the step changes a file such a version doesn't
+  read. On Windows,
   the copy takes the temporary folder's permissions, which are normally the user's alone.
 
 Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.

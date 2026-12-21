@@ -90,15 +90,16 @@ Describe '<_>: conversation history' -ForEach @('windows-ai-tools.ps1', 'windows
         }
     }
 
-    It "reads the tool's output as UTF-8, and puts the console's own encoding back" {
+    It "reads uv's and the tool's output as UTF-8, and puts the console's own encoding back" {
         function uv { $global:LASTEXITCODE = 0; 'python' }
         Mock Invoke-WebRequest { Set-Content -LiteralPath $OutFile 'x' }
-        Mock Invoke-NativeCapture { $script:During = [Console]::OutputEncoding.WebName; [pscustomobject]@{ ExitCode = 0; Output = 'python' } }
+        Mock Invoke-NativeCapture { $script:During += [Console]::OutputEncoding.WebName; [pscustomobject]@{ ExitCode = 0; Output = 'python' } }
+        $script:During = @()
         $original = [Console]::OutputEncoding
         try {
             [Console]::OutputEncoding = [System.Text.Encoding]::ASCII
             $null = Invoke-CsaHistoryTool @('plan')
-            $script:During | Should -Be 'utf-8'
+            $script:During | Should -Be @('utf-8', 'utf-8')   # finding Python, then the tool
             [Console]::OutputEncoding.WebName | Should -Be 'us-ascii'
         } finally {
             [Console]::OutputEncoding = $original

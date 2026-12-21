@@ -305,29 +305,30 @@ def judge(s, rule, names):
     off = "keeps every conversation"
     if not enabled:
         return "ok", f"{off} (automatic deletion is off)", None
+    if count is not MISSING and (count is None or count < 1):
+        return "ok", f"{off} (a maxCount below 1 turns deletion off)", None
+    also = f"{ALSO} the newest {count}, which can delete sooner" if count is not MISSING else ""
+    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):
+        # Gemini CLI 0.33.0 turned deletion on by default and gave it 30 days, both at once. Before
+        # that, these rules delete nothing by age, and a period added here would start deleting for an
+        # older Gemini CLI that shares this file. What the 30 days mean here depends on the version
+        # too, so this comes before anything that leans on them (#203).
+        return "note", (f"general.sessionRetention in {s.shown} sets rules without a period, which Gemini CLI "
+                        f"0.33.0 and later read as 30 days and older versions as none{also}. Left alone: add "
+                        f"\"maxAge\": \"{DAYS}d\" yourself if every Gemini CLI you use is 0.33.0 or later"), None
     if truthy(age):
         if not hours(age):
             return "ok", f"{off}: Gemini CLI can't read its period, {age!r}, which turns deletion off", None
         least = rule.get("minRetention")
         if hours(age) < (hours(least) or 24):
             return "ok", f"{off}: its {age} period is shorter than the {least or '1d'} minimum, which turns deletion off", None
-    if count is not MISSING and (count is None or count < 1):
-        return "ok", f"{off} (a maxCount below 1 turns deletion off)", None
     if not truthy(age):
         if count is MISSING:
             return "ok", f"{off} (with neither a period nor a count, deletion is off)", None
         # A period would add a second way to delete, where only the count deletes now.
         return "note", f"deletes by count only, keeping the newest {count}. Left alone", None
-    also = f"{ALSO} the newest {count}, which can delete sooner" if count is not MISSING else ""
-    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):
-        # Gemini CLI 0.35.0 turned deletion on by default and gave it 30 days, both at once. Before
-        # that, these rules delete nothing by age, and a period added here would start deleting for an
-        # older Gemini CLI that shares this file (#203).
-        return "note", (f"general.sessionRetention in {s.shown} sets rules without a period, which Gemini CLI "
-                        f"0.35.0 and later read as 30 days and older versions as none{also}. Left alone: add "
-                        f"\"maxAge\": \"{DAYS}d\" yourself if every Gemini CLI you use is 0.35.0 or later"), None
     if "maxAge" not in rule:
-        # maxAge alone: Gemini CLI merges it with its own defaults. Every version before 0.35.0 has
+        # maxAge alone: Gemini CLI merges it with its own defaults. Every version before 0.33.0 has
         # deletion off by default, so there it changes nothing; `enabled` is never written (#203).
         return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", (s, names, f"{DAYS}d")
     if hours(age) < DAYS * 24:
