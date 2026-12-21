@@ -4966,8 +4966,6 @@ class Rig(object):
         except BaseException:  # Ctrl-C, or the case's own time limit: the run goes with it (#202)
             stop_session(p)
             raise
-        finally:  # its number may be some other session's later
-            RIG_SESSIONS.discard(p.pid)
         return p.returncode, out, err
 
 
@@ -6184,9 +6182,21 @@ def on_case_alarm(signum, frame):
         raise CaseTimeout()
 
 
-# The session of every shell a Rig started. A process that leaves its group, or is orphaned when the
-# shell exits, still belongs to the shell's session, so this is how it is found (#202).
+# The session of every shell a Rig started in the case now running. A process that leaves its group,
+# or is orphaned when the shell exits, still belongs to the shell's session, so this is how it is found
+# (#202). When the case ends, whatever is left in them is stopped and they are forgotten.
 RIG_SESSIONS = set()
+
+
+def end_sessions():
+    """After each case, however it ended: whatever is still running in its Rig shells' sessions, a
+    finished run's background process included, is stopped, and the sessions are forgotten, so that a
+    later process given one of their numbers can't be taken for one of them."""
+    if RIG_SESSIONS:
+        try:
+            stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS})
+        finally:
+            RIG_SESSIONS.clear()
 
 
 def session_of(pid):
@@ -6244,7 +6254,8 @@ def stop_all(pick, descendants=False):
                 break
             for pid in new:
                 held.add(pid)  # first, so that an interrupt here still kills it below
-                send(pid, signal.SIGSTOP)
+                if not send(pid, signal.SIGSTOP):
+                    held.discard(pid)  # gone already: by the kill its number could be another's
     finally:
         for pid in held:
             send(pid, signal.SIGKILL)
@@ -6257,10 +6268,12 @@ def stop_all(pick, descendants=False):
 
 
 def send(pid, sig):
+    """Whether the signal reached it. A stopped process can't end, so its number stays its own."""
     try:
         os.kill(pid, sig)
+        return True
     except OSError:  # it ended by itself
-        pass
+        return False
 
 
 def run_cases(only=None):
@@ -6305,6 +6318,8 @@ def run_cases(only=None):
                 failed.append(c.__name__)
                 print(f"  FAIL  {c.__name__}: unexpected error")
                 print("        " + traceback.format_exc().replace("\n", "\n        "))
+            finally:
+                end_sessions()
     finally:
         signal.signal(signal.SIGALRM, previous)
     print()
@@ -6372,18 +6387,29 @@ def case_timeout_self_test():
     return False
 
 
-# Writers that never end by themselves: the shell, a child, a child in its own group and, where it
-# says {orphan}, one orphaned in its own group, each rewriting the case's folder (making it again if
-# it is gone) and recording its process id and group outside it.
+# Writers that never end by themselves, each rewriting a folder (making it again if it is gone) and
+# recording its process id and group outside it.
 WRITERS = """
 set +e; trap '' PIPE
 w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
       while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
-w child & set -m; w own-group & set +m; {orphan}w shell
+{starts}
 """
 
-# One case that starts the writers, in a runner of its own: through a Rig (with Rig.run's own time
-# limit) or straight from the case, where only the case's time limit can stop them.
+# Which writers start: a child, a child in its own group, one orphaned in its own group, and the shell
+# itself; or, for a run that ends, the first three with every stream let go, so the shell can exit.
+# Each is redirected by itself: redirecting a { } group makes bash keep copies of the streams above
+# descriptor 10, which what starts inside it inherits.
+QUIET = "</dev/null >/dev/null 2>&1"
+STARTS = {
+    "all": "w child & set -m; w own-group & set +m; (set -m; w orphan &); w shell",
+    "no-orphan": "w child & set -m; w own-group & set +m; w shell",
+    "left": f"w child {QUIET} & set -m; w own-group {QUIET} & set +m; (set -m; w orphan {QUIET} &)",
+}
+
+# One case that starts the writers, in a runner of its own: through a Rig run that is stopped (by its
+# own time limit or the case's), through one that finishes and leaves them behind, or straight from
+# the case, where only the case's time limit can stop them.
 STUCK_CASE = """
 import os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -6395,6 +6421,13 @@ def stuck():
         if how == "rig":
             rig = m.Rig(t)
             rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
+        elif how == "left":  # the case passes; what the run left writes outside the case's folder
+            m.Rig(t).run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": os.path.dirname(seen) + "/busy"},
+                         timeout=limit)
+            deadline = time.monotonic() + 10  # until each has written down who it is
+            while time.monotonic() < deadline and sum(
+                    len(open(os.path.join(seen, n)).read().split()) == 2 for n in os.listdir(seen)) < 3:
+                time.sleep(0.05)
         else:
             subprocess.Popen(["/bin/bash", "-c", writers], env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
                              start_new_session=True)
@@ -6404,11 +6437,12 @@ m.CASES[:] = [stuck]
 sys.exit(m.run_cases())
 """
 
-# (what, how the writers start, Rig.run's limit, the case's limit, with an orphan, what the run must say)
+# (what, how the writers start, which, Rig.run's limit, the case's limit, the run's exit, what it must say)
 STUCK_FIXTURES = [
-    ("the case's time limit, during a Rig run", "rig", 600, 3, True, "FAIL  stuck: did not finish within 3s"),
-    ("a Rig run's own time limit", "rig", 2, 60, True, "the shell run did not finish within 2s"),
-    ("the case's time limit, outside any Rig", "popen", 0, 3, False, "FAIL  stuck: did not finish within 3s"),
+    ("the case's time limit, during a Rig run", "rig", "all", 600, 3, 1, "FAIL  stuck: did not finish within 3s"),
+    ("a Rig run's own time limit", "rig", "all", 2, 60, 1, "the shell run did not finish within 2s"),
+    ("the case's time limit, outside any Rig", "popen", "no-orphan", 0, 3, 1, "FAIL  stuck: did not finish within 3s"),
+    ("a Rig run that finished, leaving writers behind", "left", "left", 30, 60, 0, "ok    stuck"),
 ]
 
 
@@ -6437,8 +6471,8 @@ def leftovers_self_test():
     return all([stuck_fixture(*f) for f in STUCK_FIXTURES])
 
 
-def stuck_fixture(what, how, rig_limit, case_limit, orphan, said_text):
-    writers = WRITERS.replace("{orphan}", "(set -m; w orphan &); " if orphan else "")
+def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text):
+    writers = WRITERS.replace("{starts}", STARTS[which])
     with tempfile.TemporaryDirectory(prefix="csa-reg-stopped-") as t:
         seen, tmp = Path(t) / "seen", Path(t) / "tmp"
         seen.mkdir()
@@ -6463,12 +6497,13 @@ def stuck_fixture(what, how, rig_limit, case_limit, orphan, said_text):
     r = subprocess.CompletedProcess(runner.args, runner.returncode, out, err)
     groups = {name: group for name, (_pid, group) in ids.items()}
     # What makes it a test: each started, as its own process, and some outside the shell's group.
-    names = ["child", "orphan", "own-group", "shell"] if orphan else ["child", "own-group", "shell"]
+    names = sorted(re.findall(r"\bw ([\w-]+)", STARTS[which]))
     shaped = (started == names and len({pid for pid, _ in ids.values()}) == len(names)
-              and groups["child"] == groups["shell"] != groups["own-group"]
-              and (not orphan or groups["orphan"] != groups["shell"]))
+              and groups["child"] != groups["own-group"]
+              and ("orphan" not in groups or groups["orphan"] != groups["child"])
+              and ("shell" not in groups or groups["shell"] == groups["child"]))
     said = said_text in r.stdout
-    if r.returncode == 1 and said and shaped and not running and not folders:
+    if r.returncode == exit_code and said and shaped and not running and not folders:
         print(f"  ok    {what}: no process and no folder left")
         return True
     print(f"  FAIL  {what}: exit {r.returncode}, said {said}, started {ids}, left {running} running and "

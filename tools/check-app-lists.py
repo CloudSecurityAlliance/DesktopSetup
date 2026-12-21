@@ -98,7 +98,7 @@ class Spec:
             self.shown = name
             self.decl = re.compile(rf"^{n}=\(\s*$")
             self.change = [
-                re.compile(rf"(?<![\w$]){n}(?:\[[^\]]*\])?\+?="),
+                re.compile(rf"(?<![\w$]){n}(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\+?="),
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
@@ -108,11 +108,15 @@ class Spec:
         else:
             self.shown = "$" + name
             self.decl = re.compile(rf"^\${n}\s*=\s*@\(\s*$")
+            # $CoreApps or ${CoreApps}, with any scope; then indices and properties in any order.
+            var = rf"\$\{{?(?:script:|global:)?{n}\b\}}?(?:\[[^\]]*\]|\.\w+)*"
             self.change = [
                 # PowerShell names don't care about case.
-                re.compile(rf"\$(?:script:|global:)?{n}\b(?:\[[^\]]*\]|\.\w+)*\s*[-+*/]?=(?!=)", re.I),
-                re.compile(rf"\$(?:script:|global:)?{n}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
-                re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b[^#\n]*\b{n}\b", re.I),
+                re.compile(rf"{var}\s*[-+*/]?=(?!=)", re.I),
+                re.compile(rf"{var}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
+                # The list is the variable named, by -Name or first; a value read from it doesn't count.
+                re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b(?:\s+['\"]?|[^#\n]*?-Name\s*:?\s*['\"]?)"
+                           rf"(?:script:|global:)?{n}\b", re.I),
             ]
 
 
@@ -271,9 +275,16 @@ def token(v: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9_.\-])" + re.escape(v) + r"(?![A-Za-z0-9_.\-])")
 
 
-ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]*|[^\s;|&){}]+")
-# What a variable can look like in either language: $x, ${x}, ${x[@]}, $(...), $script:x, $app.Label.
-VARIABLE = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*")
+# A quoted string, a redirection (its target joined or not), a word (braced variables kept whole), or
+# a lone brace, which ends a block.
+ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]*|(?:\$\{[^}]*\}|[^\s;|&){}])+|[{}]")
+# What a variable looks like. Bash: $x, ${x}, ${x[@]}, ${#x[@]}, $(...); a default such as
+# ${x:-terraform} is written out, and `.js` after a name is text. PowerShell: also ${x},
+# $script:x and $env:x, with indices and properties such as $app.Label.
+VARIABLE = {
+    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?\}|\$\([^)]*\)|\$\w+"),
+    WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*"),
+}
 
 
 def literal_install(path: str, line: str) -> bool:
@@ -283,13 +294,23 @@ def literal_install(path: str, line: str) -> bool:
     line = re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line)      # a definition's own name
     call = re.compile(rf"(?<![\w$-])(?:{INSTALLERS[path]})(?![\w-])", re.I if path == WIN else 0)
     for m in call.finditer(line):
-        if re.search(r"\bGet-Command\b[^|;]*$", line[:m.start()], re.I):
-            continue
+        if re.search(r"\bGet-Command\s+(?:-Name\s*:?\s*)?['\"]?$", line[:m.start()], re.I):
+            continue  # the installer is what is looked up
         rest = re.split(r"[;|]|&&|\s#", line[m.end():], maxsplit=1)[0]
+        target = False
         for arg in ARGUMENT.findall(rest):
+            if target:  # a redirection's target, written apart from it
+                target = False
+                continue
+            if arg == "}":  # the end of the block the call is in
+                break
+            if re.fullmatch(r"[\d*]*[<>]+&?", arg):
+                target = True
+                continue
             value = re.sub(r"^-\w+:", "", arg)
-            if (value.startswith("-") and value == arg or re.match(r"[\d*]*[<>]", value) or value == "\\"
-                    or (value.strip("\"'") and not VARIABLE.sub("", value.strip("\"'")))):
+            bare = value.strip("\"'")
+            if (value.startswith("-") and value == arg or re.match(r"[\d*]*[<>]", value) or value in ("\\", "{")
+                    or (bare and not VARIABLE[path].sub("", bare))):
                 continue
             return True
     return False
@@ -332,8 +353,19 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
             out.append(f"{path}: {fn} does not build {what} from `{shown}`")
 
     where = functions_by_line(path, lines)
+    mark = "\\" if path == MAC else "`"  # a line that goes on to the next
+    whole, more = {}, 0
     for i, line in enumerate(lines, 1):
-        if is_comment(line) or not literal_install(path, line):
+        if more:  # read already, as part of the line it continues
+            more -= 1
+            continue
+        joined = line
+        while joined.rstrip().endswith(mark) and i + more < len(lines):
+            joined = joined.rstrip()[:-1] + " " + lines[i + more]
+            more += 1
+        whole[i] = joined
+    for i, line in enumerate(lines, 1):
+        if i not in whole or is_comment(line) or not literal_install(path, whole[i]):
             continue
         fn = where.get(i, "the top level")
         if not any((path, fn, line.strip()) == entry[:3] for entry in ALLOWED_INSTALLS):
@@ -572,11 +604,19 @@ def self_test(verbose: bool) -> bool:
         ("$CoreApps[0].Label = …", '$CoreApps[0].Label = "Notion"'),
         ("$coreapps[0].Label = …, in other letter case", '$coreapps[0].Label = "Notion"'),
         ("$CoreApps[0]['Id'] = …", "$CoreApps[0]['Id'] = 'Notion.Notion'"),
+        ("${CoreApps}[0].Id = …", "${CoreApps}[0].Id = 'Notion.Notion'"),
+        ("$CoreApps[0].Remove(…)", "$CoreApps[0].Remove('Id')"),
+        ("Set-Variable -Scope Script -Name CoreApps", "Set-Variable -Scope Script -Name CoreApps -Value @()"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
         case(f"{label} is reported", WIN, win + "\nfunction F {\n    " + line + "\n}\n",
              ["assigned or changed outside its one declaration"])
+    case("an element added at the end, by its count, is reported", MAC,
+         mac + '\nf() {\n  CSA_CORE_APPS[${#CSA_CORE_APPS[@]}]="Notion:notion:Notion"\n}\n',
+         ["assigned or changed outside its one declaration"])
+    case("copying a list into another variable is not a change to it", WIN,
+         win + "\nfunction F {\n    Set-Variable -Name Backup -Value $CoreApps\n}\n", None)
     case("reading an element is not a change", MAC,
          mac + '\nf() {\n  local first="${CSA_CORE_APPS[0]}" n=${#CSA_DEV_TOOLS[@]}\n'
                '  read -r first <<< "${CSA_CORE_APPS[0]}"\n}\n', None)
@@ -615,6 +655,21 @@ def self_test(verbose: bool) -> bool:
          win + "\nfunction F {\n    Install-WingetPackage -Label $app.Label -Id $app.Id\n}\n", None)
     case("named arguments written -Name:$value are not reported", WIN,
          win + "\nfunction F {\n    Install-WingetPackage -Label:$app.Label -Id:$app.Id\n}\n", None)
+    for label, line in [
+        ("a written-out default", 'install_formula "$label" "${package:-terraform}"'),
+        ("text after a Bash variable", 'install_npm_package "$label" "$package.js" "$probe"'),
+    ]:
+        case(f"{label} is reported", MAC, mac + "\nextra() {\n  " + line + "\n}\n", ["installs by a literal call"])
+    case("a literal on the line a call continues to is reported", MAC,
+         mac + '\nextra() {\n  install_formula "$label" \\\n    terraform\n}\n', ["installs by a literal call"])
+    case("a call after looking up something else is reported", WIN,
+         win + "\nfunction F {\n    if (Get-Command winget) { Install-WingetPackage 'Notion' 'Notion.Notion' }\n}\n",
+         ["installs by a literal call"])
+    case("unquoted braced variables and a spaced redirection are not reported", MAC,
+         mac + '\nextra() {\n  install_formula ${label} ${package} > /dev/null\n}\n', None)
+    case("what follows the call's block is not read as its arguments", WIN,
+         win + '\nfunction F {\n    if ($on) { Install-WingetPackage $app.Label $app.Id } else { Write-Host "Skipping" }\n}\n',
+         None)
     case("a variable with a version written after it is reported", MAC,
          mac + '\nextra() {\n  install_formula "$label" "$formula@16"\n}\n', ["installs by a literal call"])
     case("braced variables and a redirection are not reported", MAC,
