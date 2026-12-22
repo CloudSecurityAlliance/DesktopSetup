@@ -112,9 +112,12 @@ def run(text: str, call: str, stream: str, gitconfig: str = "", markets: str = "
              "PLUGIN_LIST_URL_PUBLIC=https://lists.example/public PLUGIN_LIST_URL_INTERNAL=https://lists.example/internal"]
             + [function(text, h) for h in HELPERS] + [call, "echo AFTER"])
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("GIT_", "CSA_", "BASH_FUNC_")) and k not in ("BASH_ENV", "ENV")}
+               if not k.startswith(("GIT_", "CSA_", "BASH_FUNC_"))
+               and k not in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")}
         env.update({"PATH": f"{root}/bin{os.pathsep}{os.environ['PATH']}", "HOME": str(root),
                     "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+                    # A checkout above the temporary folder must not lend git its rules.
+                    "GIT_CEILING_DIRECTORIES": str(root.parent),
                     "CALLS": str(root / "calls"), "STREAM": stream, "MARKETS": markets})
         r = subprocess.run([BASH, "-c", script], env=env, cwd=root, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
