@@ -243,6 +243,10 @@ jobs:
         run: |
           python3 tests/test_brew_shellenv.py
           python3 tests/test_brew_shellenv.py --self-test
+      - name: The work tools name and join their apps the same way on macOS and Windows (#229)
+        run: |
+          python3 tests/test_work_tools_labels.py
+          python3 tests/test_work_tools_labels.py --self-test
       - name: A Homebrew that belongs to another account is handed over, as the plan says (#82)
         run: |
           python3 tests/test_brew_access.py
@@ -330,6 +334,9 @@ jobs:
       # Writes a shell config on a Mac, so it runs on the bash Macs ship too.
       - name: A Homebrew the macOS installers set up stays on PATH in new terminals, on the bash Macs ship (#247)
         run: python3 tests/test_brew_shellenv.py
+      # The menu and summary are rendered on /bin/bash, so bash-4-only syntax in csa_labels fails here.
+      - name: The work tools name and join their apps as Windows does, on the bash that Macs ship (#229)
+        run: python3 tests/test_work_tools_labels.py
 
       # tools/check-doc-deps-resolve.py (CSA_DOC_PY_DEPS resolved against PyPI) is NOT here: it is
       # .github/workflows/doc-deps.yml, so a PyPI outage cannot hide this job's results.
