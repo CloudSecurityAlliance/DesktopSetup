@@ -44,7 +44,7 @@ MAC, WIN = "macOS", "Windows"
 PACKAGES = "Homebrew and winget install, detect and explain things differently"
 DIFFERENT = {
     "check_running_tools": "Windows says it will stop and ask if a server has to be reinstalled, since a running client holds its files open; macOS asks for a restart afterwards",
-    "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks its rows",
+    "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks the rows of six scripts' plans, not yet the work-tools ones",
     "install_node": PACKAGES,
     "install_uv": PACKAGES,
     "install_python": "Windows also has to reject Microsoft Store stubs and fall back to winget",
@@ -65,7 +65,7 @@ DIFFERENT = {
 }
 
 # Reasons used more than once below.
-RELOAD = "macOS changes the shell's PATH, so it says how to reload it; Windows refreshes it in place"
+RELOAD = "macOS says how to reload the shell, since an install can change its PATH; Windows refreshes PATH in place"
 VERSIONS = "macOS builds this from CSA_DEV_TOOLS; Windows writes it out (#73)"
 RESTORE = "how to put a version back, with each platform's own commands"
 BREW = "Homebrew is macOS's own package manager"
@@ -375,6 +375,8 @@ def self_test() -> int:
          [(work, "Set your Git name: git config --global user.name", "Set your Git name: git config global user.name")])
     case("a string before the print call is not printed", None,
          [(ai, '    info "Updating Gemini CLI"\n', '    [[ "$state" == "pending" ]] && info "Updating Gemini CLI"\n')])
+    case("a string in an if around the print call is not printed", None,
+         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        if ($state -eq "pending") { Write-Info "Updating Gemini CLI" }\n')])
     case("a step made one line on one side is still read", 'says "install failed"',
          [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed" }\nfunction Install-Gemini-Old {\n')])
     case("a one-line step whose end can't be found is reported", "can't read what install_gemini",
@@ -432,6 +434,9 @@ def self_test() -> int:
     case("a Windows print continued on the next line is read whole", 'says "requires a restart"',
          [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
            '        Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
+    case("a Windows print continued on the next line keeps its first line", 'says "installation"',
+         [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
+           '        Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
     case("a print to /dev/stderr is said", 'says "probe pending"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
     case("a group written to a file is not said", None,
@@ -443,6 +448,8 @@ def self_test() -> int:
     case("a here-string in a shared step is reported", "can't read what install_gemini",
          [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini {\n    Write-Host @\"\nInstallation requires a restart\n\"@\n")])
     case("a print call continued on the next line is read whole", 'says "requires a restart"',
+         [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Installation" \\\n    "requires a restart"\n')])
+    case("a print call continued on the next line keeps its first line", 'says "installation"',
          [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Installation" \\\n    "requires a restart"\n')])
     case("a step added to both scripts is compared at once", 'Install-Fax says "installing a fax"',
          [(ai, "\nmain() {\n", '\ninstall_fax() {\n  info "Installing the fax"\n}\n\nmain() {\n  install_fax\n'),
