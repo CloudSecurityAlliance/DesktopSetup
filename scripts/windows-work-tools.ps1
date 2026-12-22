@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T03:50Z"
+$ScriptVersion = "2026-12-22T17:46Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -39,9 +39,18 @@ $CoreApps = @(
 )
 # Wrangler is not here: it is an npm package, not a winget one, and is handled separately.
 $DevWingetApps = @(
-    @{ Label = "Visual Studio Code"; Id = "Microsoft.VisualStudioCode" },
-    @{ Label = "AWS CLI";            Id = "Amazon.AWSCLI" }
+    @{ Label = "VS Code"; Id = "Microsoft.VisualStudioCode" },
+    @{ Label = "AWS CLI"; Id = "Amazon.AWSCLI" }
 )
+
+# The labels of $Apps, comma-separated, for prose. $LastSep is the separator before the last
+# label: ", " for the menu, ", and " for the next steps. macOS: csa_labels.
+function Join-Labels {
+    param([object[]]$Apps, [string]$LastSep = ', ')
+    $labels = @($Apps | Where-Object { $_ } | ForEach-Object { $_.Label })
+    if ($labels.Count -le 1) { return ($labels -join '') }
+    return (($labels[0..($labels.Count - 2)] -join ', ') + $LastSep + $labels[-1])
+}
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -633,7 +642,7 @@ function Select-Profile {
     Write-Host ""
     Write-Info "Select a profile:"
     Write-Host ""
-    Write-Host "  1) Core - Git, GitHub CLI, $(($CoreApps | ForEach-Object { $_.Label }) -join ', ')"
+    Write-Host "  1) Core - $(($CoreApps | ForEach-Object { $_.Label }) -join ', '), Git, GitHub CLI"
     Write-Host "  2) Core + Developer - adds $(($DevWingetApps | ForEach-Object { $_.Label }) -join ', '), Wrangler"
     Write-Host ""
 
@@ -1104,7 +1113,7 @@ function Show-Summary {
 
     Write-Host ""
     Write-Info "Next steps:"
-    Write-Host "  - Sign in to $(($CoreApps | ForEach-Object { $_.Label }) -join ', ')"
+    Write-Host "  - Sign in to $(Join-Labels $CoreApps ', and ')"
     if (Has-Command gh) {
         $authCheck = (Invoke-NativeCapture { gh auth status }).Output
         if ($LASTEXITCODE -ne 0) {
