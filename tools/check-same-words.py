@@ -43,7 +43,7 @@ MAC, WIN = "macOS", "Windows"
 
 PACKAGES = "Homebrew and winget install, detect and explain things differently"
 DIFFERENT = {
-    "check_running_tools": "Windows stops, because a running client holds its files open; macOS carries on",
+    "check_running_tools": "Windows says it will stop and ask if a server has to be reinstalled, since a running client holds its files open; macOS asks for a restart afterwards",
     "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks its rows",
     "install_node": PACKAGES,
     "install_uv": PACKAGES,
@@ -57,10 +57,10 @@ DIFFERENT = {
     "install_claude_desktop": "Windows downloads Anthropic's installer; macOS uses a cask",
     "install_chatgpt": "Windows installs from the Microsoft Store; macOS uses a cask",
     "install_gemini_desktop": "macOS needs Apple silicon, and has another app called Gemini to avoid",
-    "install_copilot_desktop": "macOS moves the Homebrew copy to Microsoft's own; Windows uses the Store",
-    "install_claude": "macOS moves old Homebrew and npm installs to the native one",
+    "install_copilot_desktop": "macOS moves the Homebrew copy to Microsoft's own; Windows installs Microsoft's machine-wide MSI with winget",
+    "install_claude": "each platform puts ~/.local/bin on PATH its own way (~/.zprofile and ~/.zshrc; the user PATH)",
     "update_brew": PACKAGES,
-    "update_npm": "macOS also repairs an npm that Homebrew doesn't own",
+    "update_npm": "macOS judges each outdated global package and updates those npm owns; Windows runs npm update -g",
     "update_pip": "macOS leaves the pinned packages to the Default venv step",
 }
 
@@ -75,9 +75,9 @@ BANNER = ("important", "to use the newly installed tools", "either", "open a new
 # (the macOS script, or * for every one; the step; the platform that says it) -> {phrase: reason}
 ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("*", "install_plugins", MAC): {
-        "update plugin marketplace repo": "names a variable in the script, which Windows calls $PluginMarketplaceRepos"},
+        "update plugin marketplace repo": "names the script's function plugin_marketplace_repo; Windows names its variable $PluginMarketplaceRepos"},
     ("*", "install_plugins", WIN): {
-        "update pluginmarketplacerepos": "names a variable in the script, which macOS calls the function plugin_marketplace_repo"},
+        "update pluginmarketplacerepos": "names the script's variable $PluginMarketplaceRepos; macOS names its function plugin_marketplace_repo"},
     ("*", "setup_csa_internal_tools", MAC): {
         "see above": "Windows prints the error on the same line instead"},
     ("*", "summary", MAC): {"homebrew": BREW},
@@ -95,7 +95,7 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("macos-work-tools.sh", "summary", MAC): {
         "your path has been updated": RELOAD, "source / zshrc": RELOAD,
         "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
-        "macos-ai-tools sh bash -c": COMMAND,
+        "macos-ai-tools sh bash -c s": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},
     ("macos-work-tools.sh", "summary", WIN): {
         "vs code": VERSIONS, "aws cli": VERSIONS, "wrangler": VERSIONS,
@@ -268,8 +268,7 @@ def phrases(lines: list[str], side: str) -> list[str]:
             printed = re.sub(r"\$\{\w+:?[-=+]([^{}]*)\}", r" \1 ", printed)   # ${x:-text}, ${x:+text}
         for double, single in STRING.findall(printed):
             text = (double or single).replace('\\"', '"').replace('`"', '"')
-            if side == WIN:
-                text = text.replace("`$", "")   # `$Name prints the name itself
+            text = text.replace("`$" if side == WIN else "\\$", "")   # an escaped $Name prints the name itself
             for part in VARIABLE.split(text):
                 for piece in BREAK.split(part):
                     phrase = words(piece)
@@ -445,7 +444,7 @@ def self_test() -> int:
          [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini {\n    Write-Host @\"\nInstallation requires a restart\n\"@\n")])
     case("a print call continued on the next line is read whole", 'says "requires a restart"',
          [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Installation" \\\n    "requires a restart"\n')])
-    case("a step added to both scripts is compared at once", 'says "installing the fax"',
+    case("a step added to both scripts is compared at once", 'Install-Fax says "installing a fax"',
          [(ai, "\nmain() {\n", '\ninstall_fax() {\n  info "Installing the fax"\n}\n\nmain() {\n  install_fax\n'),
           (win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Fax {\n    Write-Info "Installing a fax"\n}\n\nfunction Install-Gemini {\n'),
           (win_ai, "    Check-RunningTools\n    Show-Preflight\n", "    Install-Fax\n    Check-RunningTools\n    Show-Preflight\n")],
