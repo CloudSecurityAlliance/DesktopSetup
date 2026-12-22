@@ -179,17 +179,19 @@ def main() -> int:
         text = extract(script, plan_fn)
         asked = re.findall(r'^\s*forecast="\$\(npm_forecast\)"$', text, re.M)
         check(len(asked) == 1, f"{script.name}'s plan asks npm_forecast once (found {len(asked)})")
-        for answer, words in (("missing", "skip: npm not found"), ("unsure", "npm not found: install via npm if")):
-            rows_found = re.findall(r'^\s*(?:el)?if \[\[ "\$forecast" == ' + answer
-                                    + r' \]\]; then\n\s*(?:echo|plan_line) [^\n]*' + re.escape(words), text, re.M)
-            check(len(rows_found) == rows, f"{script.name}'s plan answers {answer!r} for each of its {rows} npm "
-                                           f"tool(s) (found {len(rows_found)})")
+        # The forecast's two answers open each row's chain, missing then unsure, before any other branch.
+        first = re.findall(r'^\s*if \[\[ "\$forecast" == missing \]\]; then\n\s*(?:echo|plan_line) [^\n]*'
+                           r'skip: npm not found[^\n]*\n\s*elif \[\[ "\$forecast" == unsure \]\]; then\n'
+                           r'\s*(?:echo|plan_line) [^\n]*npm not found: install via npm if', text, re.M)
+        check(len(first) == rows, f"{script.name}'s plan opens each of its {rows} npm tool row(s) with the "
+                                  f"forecast's missing and unsure (found {len(first)})")
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
     # A brew that records every call and changes the node and npm in $PREFIX/bin the way the real
     # one would: a link is a symlink into $PREFIX/Cellar. `upgrade node` does nothing unless node is
-    # outdated, and `link node` leaves an already-linked keg as it is, missing npm link and all. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
+    # outdated, and `link node` leaves an already-linked keg as it is, missing npm link and all;
+    # node@24 likewise (Homebrew answers "Already linked" before it reads --overwrite). $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
     # NAME is in $OUTDATED, as Homebrew does. Linking or upgrading the unversioned node gives
     # $BREW_NODE_AFTER; linking or upgrading node@24 gives v24.9.0, and its upgrade drops the link
     # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too.
@@ -204,8 +206,8 @@ case "$*" in
   "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
   "link node") [ -L "$PREFIX/bin/node" ] || put "$BREW_NODE_AFTER";;   # an already-linked keg is left as it is
   "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
-  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; has node@24 && put v24.9.0;;   # a link needs the keg
-  "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;;
+  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/n/v24.*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
+  "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
 esac
 exit 0
 """
@@ -259,6 +261,9 @@ exit 0
         ("Homebrew's node 26 linked without its npm, and outdated", "node", "node", None, "nonpm:v26.15.0", "v26.16.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
          "Upgrading and linking Homebrew's", "v26.16.0"),
+        ("node@24 linked without its npm, and current", "node@24", "", None, "nonpm:v24.1.0", "", "", True,
+         "upgrade and link node@24 (LTS)", ["brew upgrade node@24", "brew link --overwrite --force node@24"],
+         ["uninstall", "brew install"], "Upgrading and linking Node.js (node@24)", "v24.1.0"),
     ]
     tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
     body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())

@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:35Z"
+SCRIPT_VERSION="2026-12-22T03:43Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1256,17 +1256,21 @@ node_plan_text() {
 
 # The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
 # unsure. install_node leaves a Node that isn't Homebrew's as it is, npm or not, and the npm tools
-# then skip (#232): missing. A Homebrew node first on PATH without its npm is upgraded and linked,
-# which restores npm only when an upgrade is available, and the plan can't know that: unsure.
-# Installing or linking a Homebrew Node brings npm: there. npm is looked for first, so
-# node_action's Homebrew calls are made only when it is missing.
+# then skip (#232): missing. A Homebrew Node first on PATH without its npm is a keg that lost its
+# npm link: an upgrade restores it, but only when one is available, and `brew link` leaves an
+# already-linked keg as it is, so the plan can't know: unsure. With no Node on PATH, installing or
+# linking Homebrew's brings npm: there. npm is looked for first, so node_action's Homebrew calls
+# are made only when it is missing.
 npm_forecast() {
-  if has_command npm; then echo there; return 0; fi
-  case "$(node_action)" in
-    foreign) echo missing ;;
-    brew) if has_command node; then echo unsure; else echo there; fi ;;
-    *) echo there ;;
-  esac
+  if has_command npm; then
+    echo there
+  elif [[ "$(node_action)" == foreign ]]; then
+    echo missing
+  elif has_command node; then
+    echo unsure
+  else
+    echo there
+  fi
 }
 
 install_node() {

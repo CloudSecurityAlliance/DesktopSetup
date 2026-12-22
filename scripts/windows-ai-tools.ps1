@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T03:35Z"
+$ScriptVersion = "2026-12-22T03:43Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1778,17 +1778,18 @@ function Test-NodeFloor {
 }
 
 # The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
-# unsure. Install-Node keeps a Node that meets the floor and isn't winget's as it is, npm or not,
-# and the npm tools then skip (#232): missing. winget's Node without its npm is upgraded, which
-# restores npm only when an upgrade is available, and the plan can't know that: unsure. A missing
-# or too-old Node gets winget's LTS, which brings npm: there. npm is looked for first, so winget is
-# asked only when it is missing.
+# unsure, asked in Install-Node's own order. winget's Node is upgraded whatever its version, which
+# restores a lost npm only when an upgrade is available, and the plan can't know that: unsure.
+# Otherwise a Node that meets the floor is kept as it is, npm or not, and the npm tools then skip
+# (#232): missing. No Node, or one below the floor, gets winget's LTS, which brings npm: there.
+# npm is looked for first, so winget is asked only when it is missing and a Node is there.
 function Get-NpmForecast {
     if (Has-Command npm) { return 'there' }
-    if (-not (Test-NodeFloor)) { return 'there' }
+    if (-not (Has-Command node)) { return 'there' }
     $wingetNode = Invoke-NativeOutput { winget list --id OpenJS.NodeJS.LTS --accept-source-agreements }
     if ($wingetNode -and ($wingetNode | Select-String 'OpenJS.NodeJS.LTS')) { return 'unsure' }
-    return 'missing'
+    if (Test-NodeFloor) { return 'missing' }
+    return 'there'
 }
 
 function Install-Node {
