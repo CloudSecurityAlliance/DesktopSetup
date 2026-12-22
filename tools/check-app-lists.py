@@ -97,14 +97,14 @@ class Spec:
         if path == MAC:
             self.shown = name
             self.decl = re.compile(rf"^{n}=\(\s*$")
-            self.assign = [re.compile(rf"(?<![\w$]){n}(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\+?=")]
+            self.assign = [re.compile(rf"(?<![\w$]){n}(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\+?="),
+                           re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b")]
             self.change = [
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
                 # -p only prints it.
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?!(?:-\w+\s+)*-\w*p\b)(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*(?:=(?:\"[^\"]*\"|'[^']*'|\S*))?\s+)*{n}\b"),
                 re.compile(rf"\bfor\s+{n}\s+in\b"),   # a loop variable named after it
-                re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b"),
                 re.compile(rf"\bprintf\s+-v\s*['\"]?{n}\b"),
             ]
         else:
@@ -121,7 +121,7 @@ class Spec:
             bare = rf"\$\{{?(?:script:|global:)?{n}\b\}}?"
             self.change = [
                 # A parameter named after it hides it in that function.
-                re.compile(rf"\bparam\s*\(.*{bare}", re.I),
+                re.compile(rf"\bparam\s*\((?:[^()]|\([^()]*\))*{bare}", re.I),
                 re.compile(rf"\bfunction\s+[\w-]+\s*\([^)]*{bare}", re.I),
                 re.compile(rf"^\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)+{bare}\s*(?:[,)=]|$)", re.I),   # one in a param block
                 re.compile(rf"\bforeach\s*\(\s*\$\{{?(?:script:|global:)?{n}\b\}}?\s+in\b", re.I),   # a loop variable
@@ -221,13 +221,14 @@ def is_comment(line: str) -> bool:
 
 
 def unquoted(line: str) -> str:
-    """The line with what its double-quoted strings hold taken out."""
-    return re.sub(r"\"(?:[^\"`\\]|`.|\\.)*\"", '""', line)
+    """The line with what its double-quoted strings hold taken out, except a string that is only a
+    name, which names what it is given to: read -r "CSA_DEV_TOOLS"."""
+    return re.sub(r"\"(?!\w+\")(?:[^\"`\\]|`.|\\.)*\"", '""', line)
 
 
 def code_of(line: str) -> str:
     """The line without a trailing comment: what a comment says is not code."""
-    return re.sub(r"(?:^|\s)#.*$", "", line)
+    return re.sub(r"(\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*')|(?:^|\s)#.*$", lambda m: m.group(1) or "", line)
 
 
 def joined_lines(path: str, lines: list[str]) -> dict[int, str]:
@@ -322,9 +323,12 @@ def token(v: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9_.\-])" + re.escape(v) + r"(?![A-Za-z0-9_.\-])")
 
 
+# ${args[@]+"${args[@]}"}: every element, in a form Bash 3.2 accepts for an empty list.
+BASH32_ALL = r'\$\{\w+\[@\]\+"\$\{\w+\[@\]\}"\}'
 # A quoted string, a redirection (its target joined or not), a word (braced variables kept whole), or
 # a lone brace, which ends a block.
-ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|\((?:[^()]|\([^()]*\))*\)|[\d*]*[<>]+&?[^\s;|){}]*|(?:\$\{[^}]*\}|\$\([^)]*\)|[^\s;|&){}])+|[{}]")
+ARGUMENT = re.compile(r"\"(?:\$\([^)]*\)|[^\"`\\]|`.|\\.)*\"|'[^']*'|\((?:[^()]|\([^()]*\))*\)|[\d*]*[<>]+&?[^\s;|){}]*"
+                      r"|(?:" + BASH32_ALL + r"|\$\{[^}]*\}|\$\([^)]*\)|[^\s;|&){}])+|[{}]|;|\|\|?|&&")
 # What a variable looks like. Bash: $x, ${x}, ${x[@]}, ${#x[@]}, $(...); a default such as
 # ${x:-terraform} is written out, and `.js` after a name is text. PowerShell: also ${x},
 # $script:x and $env:x, with indices and properties such as $app.Label.
@@ -332,9 +336,10 @@ ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|\((?:[^()]|\([^()]*\))*
 # a PowerShell string, "$publisher.PowerToys" is the variable and then the text .PowerToys.
 VARIABLE = {
     # ${entry%%:*} and the like cut a part out of a variable; ${x:-text} adds text, so isn't one.
-    # So are ${label:0:width} and ${app_name:-$label}, whose default is itself a variable.
-    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?(?:(?:%%?|##?|\^\^?|,,?)[^}]*|:\s*\w+(?::\w+)?|:?[-=+]\$(?:\w+|\{\w+\}))?\}"
-                    r"|\$\([^)]*\)|\$\w+|\$[@*]"),
+    # So are ${label:0:width}, ${app_name:-$label}, whose default is itself a variable, and
+    # ${app_name:-}, whose default is nothing.
+    MAC: re.compile(BASH32_ALL + r"|\$\{#?\w+(?:\[[^\]]*\])?(?:(?:%%?|##?|\^\^?|,,?)[^}]*|:\s*\w+(?::\w+)?"
+                    r"|:?[-=+](?:\$(?:\w+|\{\w+\}))?)?\}|\$\([^)]*\)|\$\w+|\$[@*]"),
     WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*|(?<!\S)@\w+"),
 }
 IN_STRING = {
@@ -352,9 +357,10 @@ def literal_install(path: str, line: str) -> bool:
     for m in call.finditer(line):
         if re.search(r"\b(?:Get-Command|Has-Command|command\s+-v)\s+(?:-Name\s*:?\s*)?['\"]?$", line[:m.start()], re.I):
             continue  # the installer is what is looked up
-        rest = re.split(r"[;|]|&&|\s#", line[m.end():], maxsplit=1)[0]
         target = False
-        for arg in ARGUMENT.findall(rest):
+        for arg in ARGUMENT.findall(line[m.end():]):
+            if arg in (";", "|", "||", "&&"):  # the end of the command
+                break
             if target:  # a redirection's target, written apart from it
                 target = False
                 continue
@@ -666,6 +672,7 @@ def self_test(verbose: bool) -> bool:
         ("[Array]::Copy into it", "[Array]::Copy($backup, $CoreApps, $CoreApps.Length)"),
         ("$CoreApps.SetValue(…)", "$CoreApps.SetValue($app, 0)"),
         ("$CoreApps, $rest = …", "$CoreApps, $rest = $entries"),
+        ("a parameter with an attribute", "param([Parameter(Mandatory)][object[]]$CoreApps)"),
         ("foreach ($CoreApps in …)", "foreach ($CoreApps in $DevWingetApps) { Install-WingetPackage $CoreApps.Label $CoreApps.Id }"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("param([object[]]$CoreApps)", "param([object[]]$CoreApps)"),
@@ -678,6 +685,13 @@ def self_test(verbose: bool) -> bool:
     case("an element added at the end, by its count, is reported", MAC,
          mac + '\nf() {\n  CSA_CORE_APPS[${#CSA_CORE_APPS[@]}]="Notion:notion:Notion"\n}\n',
          ["assigned or changed outside its one declaration"])
+    case("a function whose parameter is another, reading the list, is not a change", WIN,
+         win + '\nfunction Show-Apps { param([string]$Message) Write-Host $Message $CoreApps.Count }\n', None)
+    case("read into a list after a prompt with a # in it is reported", MAC,
+         mac + '\nf() {\n  read -r -p "Ticket # to install: " CSA_CORE_APPS\n}\n',
+         ["assigned or changed outside its one declaration"])
+    case("a prompt naming a list is not a change", MAC,
+         mac + '\nf() {\n  read -r -p "Use CSA_CORE_APPS? [Y/n] " reply\n}\n', None)
     case("a list read inside a string with an = in it is not a change", WIN,
          win + '\nfunction F {\n    $parts += "$CoreApps=$rendered"\n}\n', None)
     case("copying out of a list is not a change to it", WIN,
@@ -743,6 +757,7 @@ def self_test(verbose: bool) -> bool:
         ("a single-quoted 'variable' (PowerShell)", WIN, "Install-WingetPackage $app.Label '$app.Id'"),
         ("a single-quoted 'variable' (Bash)", MAC, """install_formula "$label" '$package'"""),
         ("text after a variable that looks like a splat", WIN, "Install-NpmPackage $Label ${Package}@latest $Bin"),
+        ("an ID after a string holding a ;", WIN, 'Install-WingetPackage "$label; preview" "Notion.Notion"'),
     ]:
         tail = "\nfunction F {\n    " + line + "\n}\n" if path == WIN else "\nextra() {\n  " + line + "\n}\n"
         case(f"{label} is reported", path, (win if path == WIN else mac) + tail, ["installs by a literal call"])
@@ -752,6 +767,9 @@ def self_test(verbose: bool) -> bool:
         ("a default that is itself a variable", MAC, 'install_cask "$label" "$cask" "${app_name:-$label}"'),
         ("a default that is a braced variable", MAC, 'install_cask "$label" "$cask" "${app_name:-${label}}"'),
         ("properties in parentheses", WIN, "Install-WingetPackage ($app.Label) ($app.Id)"),
+        ("an empty default", MAC, 'install_cask "$label" "$cask" "${app_name:-}"'),
+        ("every element, in Bash 3.2's form", MAC, 'install_formula ${args[@]+"${args[@]}"}'),
+        ("a quoted variable inside a command substitution", MAC, """install_formula "$(printf '%s' "$label")" "$package\""""),
         ("a substring of a variable", MAC, 'install_formula "${label:0:width}" "$package"'),
         ("a lookup by Has-Command", WIN, "if (-not (Has-Command Install-WingetPackage)) { return }"),
         ("a trailing comment naming the installer", MAC, 'install_formula "$label" "$package"  # install_formula handles upgrades'),

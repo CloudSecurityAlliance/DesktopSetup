@@ -6225,7 +6225,9 @@ def on_case_alarm(signum, frame):
 # or is orphaned when the shell exits, still belongs to the shell's session, so this is how it is found
 # (#202). When the case ends, whatever is left in them is stopped and they are forgotten. Not found:
 # a process the case starts itself, outside any Rig, once it is orphaned; for one, when a stop signal
-# makes subprocess.run kill the shell it waits on, whatever that shell had started is orphaned.
+# makes subprocess.run kill the shell it waits on, whatever that shell had started is orphaned. And a
+# stop signal sent to the runner while a case tests the tool's own stop handling in this process
+# (apply_stopped) is that case's signal: the runner stops without unwinding.
 RIG_SESSIONS = set()
 
 
@@ -6435,6 +6437,9 @@ def case_timeout_self_test():
 
 # Writers that never end by themselves, each rewriting a folder (making it again if it is gone) and
 # recording its process id and group outside it.
+STARTED = {"all": ["child", "orphan", "own-group", "shell"], "no-orphan": ["child", "own-group", "shell"],
+           "left": ["child", "orphan", "own-group"], "solo": ["shell"]}
+
 WRITERS = """
 set +e; trap '' PIPE
 w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
@@ -6534,23 +6539,26 @@ def leftovers_self_test():
 
 
 def last_sweep_finishes_first():
-    """A SIGTERM during a case's last sweep stops the runner only once the sweep is done."""
-    real, done = globals()["end_sessions"], []
+    """A SIGTERM during a case's last sweep stops the runner only once the sweep is done: the
+    runner itself, with one case that fails on purpose."""
+    real_sweep, real_cases, done = globals()["end_sessions"], globals()["CASES"], []
 
     def sweep(descendants=False):
         os.kill(os.getpid(), signal.SIGTERM)
         time.sleep(0.2)
         done.append(descendants)
-    globals()["end_sessions"] = sweep
-    previous = signal.signal(signal.SIGTERM, on_term)
+
+    def a_case_that_fails():
+        raise Failed("on purpose")
+    globals()["end_sessions"], globals()["CASES"] = sweep, [a_case_that_fails]
     code = None
     try:
-        sweep_after_case(False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_cases()
     except SystemExit as e:
         code = e.code
     finally:
-        globals()["end_sessions"] = real
-        signal.signal(signal.SIGTERM, previous)
+        globals()["end_sessions"], globals()["CASES"] = real_sweep, real_cases
     ok = done == [True] and code == 143
     print(f"  {'ok  ' if ok else 'FAIL'}  a stop signal during the last sweep waits for it (exit {code})")
     return ok
@@ -6621,7 +6629,8 @@ def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text)
     r = subprocess.CompletedProcess(runner.args, runner.returncode, out, err)
     groups = {name: group for name, (_pid, group) in ids.items()}
     # What makes it a test: each started, as its own process, and some outside the shell's group.
-    names = sorted(re.findall(r"\bw ([\w-]+)", STARTS[which]) + (["direct"] if how == "child" else []))
+    # Written out, not read from STARTS: a start that lost a writer must not pass.
+    names = sorted(STARTED[which] + (["direct"] if how == "child" else []))
     shaped = (names and started == names and len({pid for pid, _ in ids.values()}) == len(names)
               and ("own-group" not in groups or groups["own-group"] != groups["child"])
               and ("orphan" not in groups or groups["orphan"] != groups["child"])
