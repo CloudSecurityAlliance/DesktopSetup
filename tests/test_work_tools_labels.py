@@ -78,7 +78,11 @@ def _block(text: str, start: str) -> str:
 
 def render(text: str, call: str, env: dict[str, str], stdin: str = "") -> list[str]:
     """The lines `call` prints, run on the script's own functions and lists under set -euo pipefail."""
-    parts = ["set -euo pipefail", STUBS,
+    # The globals the summary reads for its PATH reload banner (#247), as the script itself sets them.
+    inits = [m.group(0) for m in re.finditer(r"^(?:path_updated|CSA_BREW_RC_WRITTEN)=.*$", text, re.M)]
+    if len(inits) != 2:
+        raise SystemExit(f"{SCRIPT.name}: cannot find path_updated's and CSA_BREW_RC_WRITTEN's initializers")
+    parts = ["set -euo pipefail", STUBS] + inits + [
              _block(text, "CSA_CORE_APPS=("), _block(text, "CSA_DEV_TOOLS=("),
              _block(text, "csa_labels() {"), _block(text, "summary_line() {"),
              _block(text, "select_profile() {"), _block(text, "summary() {"), call]

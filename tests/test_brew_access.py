@@ -80,6 +80,8 @@ def run(name: str, text: str, call: str, home: str = "LINK/usr", repo: str = "LI
         script = "\n".join([
             "set -euo pipefail", 'has_command() { command -v "$1" >/dev/null 2>&1; }',
             *(f"{f}() {{ printf '{f.upper()} %s\\n' \"$*\"; }}" for f in ("info", "warn", "success", "abort")),
+            # Writes a shell config under the real HOME; tests/test_brew_shellenv.py runs it (#247).
+            "csa_persist_brew_shellenv() { :; }",
             *re.findall(r'^CSA_BREW_TAKEOVER=""$', text, re.M),
             *(function(text, f) for f in ("brew_access_plan", "repair_brew_access", STEP[name])), call, "echo AFTER"])
         expect(script.count("dir=/opt/homebrew") == 2, f"{name}: takes over something other than /opt/homebrew")

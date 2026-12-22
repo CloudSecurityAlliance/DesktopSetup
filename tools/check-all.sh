@@ -174,6 +174,9 @@ step "a failed claude command's reason is shown, whichever stream it was printed
 check python3 tests/test_failure_reason_shown.py
 check python3 tests/test_failure_reason_shown.py --self-test
 
+step "a Homebrew the macOS installers set up stays on PATH in new terminals, and the banner says so only then"
+check python3 tests/test_brew_shellenv.py
+check python3 tests/test_brew_shellenv.py --self-test
 step "the work tools name and join their apps the same way on macOS and Windows"
 check python3 tests/test_work_tools_labels.py
 check python3 tests/test_work_tools_labels.py --self-test
