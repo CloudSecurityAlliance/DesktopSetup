@@ -75,6 +75,11 @@ uname() { echo "${ARCH:-arm64}"; }
 curl() { echo true; }
 repair_brew_access() { :; }
 ensure_brew_in_path() { HAS_BREW=1; }
+# $FAIL_APPEND: the append of Homebrew's line fails, after every check before it passed.
+printf() {
+  if [[ -n "${FAIL_APPEND-}" && "$1" == '\n%s\n' ]]; then return 1; fi
+  builtin printf "$@"
+}
 BOLD="" BLUE="" GREEN="" YELLOW="" RED="" RESET=""
 """
 WORK_SUMMARY_STUBS = r"""
@@ -133,7 +138,7 @@ def run(text: str, name: str, call: str, home: pathlib.Path, etc: pathlib.Path, 
     clean = {k: v for k, v in os.environ.items()
              if not (k.startswith(("BASH_FUNC_", "CSA_")) or
                      k in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR", "XDG_CONFIG_HOME",
-                           "NONINTERACTIVE", "PREFIX", "HAS_BREW", "ARCH"})}
+                           "NONINTERACTIVE", "PREFIX", "HAS_BREW", "ARCH", "FAIL_APPEND", "LC_ALL"})}
     base = {"HOME": str(home), "SHELL": "/bin/zsh", "PREFIX": "/opt/homebrew", "HAS_BREW": "1"}
     # Its own process group, so a hang (a FIFO read) can be ended with every process it started.
     group = {"start_new_session": True} if os.name != "nt" else {}
@@ -160,7 +165,7 @@ def problems(text: str, name: str) -> list[str]:
              files: dict[str, str] | None = None, links: dict[str, str] | None = None,
              etc_d: dict[str, str] | None = None, no_paths_d: bool = False,
              paths: str = "/usr/local/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n", fifos: tuple[str, ...] = (),
-             read_only: tuple[str, ...] = (),
+             read_only: tuple[str, ...] = (), blobs: dict[str, bytes] | None = None,
              expect: dict[str, str | None] | None = None, updated: int = 0,
              says: str = "", not_says: str = "") -> str:
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +185,8 @@ def problems(text: str, name: str) -> list[str]:
             for rel, to in (links or {}).items():
                 (home / rel).parent.mkdir(parents=True, exist_ok=True)
                 (home / rel).symlink_to(to.replace("<home>", str(home)))
+            for rel, body in (blobs or {}).items():
+                (home / rel).write_bytes(body)
             for rel in fifos:
                 os.mkfifo(home / rel)
             for rel in read_only:
@@ -223,6 +230,17 @@ def problems(text: str, name: str) -> list[str]:
          expect={".zprofile": WRITTEN}, updated=1)
     case("an alias for a command in the prefix's bin: the line is added",
          files={".zshrc": "alias py=/opt/homebrew/bin/python3\n"}, expect={".zprofile": WRITTEN}, updated=1)
+    case("a command in the prefix's bin, not the bin itself: the line is added",
+         files={".zshrc": "export PYTHON=/opt/homebrew/bin/python3\n"}, expect={".zprofile": WRITTEN}, updated=1)
+    case("Homebrew's line in an alias: the line is added",
+         files={".zshrc": "alias brewon='eval \"$(/opt/homebrew/bin/brew shellenv)\"'\n"},
+         expect={".zprofile": WRITTEN}, updated=1)
+    case("the prefix's bin with a trailing slash: nothing written",
+         files={".zprofile": 'export PATH="/opt/homebrew/bin/:$PATH"\n'},
+         expect={".zprofile": 'export PATH="/opt/homebrew/bin/:$PATH"\n'}, not_says="Adding Homebrew")
+    case("a byte that isn't UTF-8 before Homebrew's line, in a UTF-8 locale: nothing written",
+         blobs={".zprofile": b"# Andr\xe9\n" + LINE.encode() + b"\n"}, env={"LC_ALL": "en_US.UTF-8"},
+         not_says="Adding Homebrew")
     case("the prefix only in a trailing comment: the line is added",
          files={".zshrc": "export EDITOR=vim # /opt/homebrew/bin\n"}, expect={".zprofile": WRITTEN}, updated=1)
     if hasattr(os, "mkfifo"):
@@ -243,8 +261,10 @@ def problems(text: str, name: str) -> list[str]:
     case("ZDOTDIR, with a leftover ~/.zshrc zsh doesn't read: written there",
          env={"ZDOTDIR": "<home>/zdot"}, files={"zdot/.keep": "", ".zshrc": f"{LINE}\n"},
          expect={"zdot/.zprofile": WRITTEN}, updated=1)
-    case("ZDOTDIR, set up in ~/.zshenv: nothing written", env={"ZDOTDIR": "<home>/zdot"},
-         files={"zdot/.keep": "", ".zshenv": f"{LINE}\n"}, expect={"zdot/.zprofile": None})
+    # With ZDOTDIR set, zsh reads one of the two .zshenv files and which can't be told: neither counts.
+    for rel in (".zshenv", "zdot/.zshenv"):
+        case(f"ZDOTDIR set, Homebrew only in {rel}: the line is added", env={"ZDOTDIR": "<home>/zdot"},
+             files={"zdot/.keep": "", rel: f"{LINE}\n"}, expect={"zdot/.zprofile": WRITTEN}, updated=1)
     case("ZDOTDIR set in ~/.zshenv, not exported, with an old ~/.zprofile it skips: told the line",
          files={".zshenv": "export ZDOTDIR=$HOME/zdot\n", ".zprofile": f"{LINE}\n", "zdot/.keep": ""},
          expect={".zprofile": f"{LINE}\n", "zdot/.zprofile": None}, says=LINE, not_says="Adding Homebrew")
@@ -263,6 +283,8 @@ def problems(text: str, name: str) -> list[str]:
     case("bash, set up in a ~/.bashrc ~/.bash_profile sources: nothing said", env={"SHELL": "/bin/bash"},
          files={".bash_profile": "[ -f ~/.bashrc ] && . ~/.bashrc\n", ".bashrc": f"{LINE}\n"},
          not_says="isn't on PATH")
+    case("bash, set up in a ~/.bashrc only an alias names: told the line", env={"SHELL": "/bin/bash"},
+         files={".bash_profile": "alias reload='source ~/.bashrc'\n", ".bashrc": f"{LINE}\n"}, says=LINE)
     case("bash, set up in a ~/.bashrc nothing sources: told the line", env={"SHELL": "/bin/bash"},
          files={".bash_profile": "", ".bashrc": f"{LINE}\n"}, says=LINE)
     case("bash, set up in ~/.profile behind an empty ~/.bash_profile: told the line", env={"SHELL": "/bin/bash"},
@@ -271,6 +293,11 @@ def problems(text: str, name: str) -> list[str]:
          says="Add /opt/homebrew/bin to PATH", not_says="eval")
     case("tcsh, set up in ~/.tcshrc: nothing said", env={"SHELL": "/bin/tcsh"},
          files={".tcshrc": "setenv PATH /opt/homebrew/bin:$PATH\n"}, not_says="isn't on PATH")
+    case("tcsh, set up in a ~/.cshrc it skips for ~/.tcshrc: told what to add", env={"SHELL": "/bin/tcsh"},
+         files={".tcshrc": "", ".cshrc": "setenv PATH /opt/homebrew/bin:$PATH\n"},
+         says="Add /opt/homebrew/bin to PATH")
+    case("tcsh, set up in ~/.cshrc, with no ~/.tcshrc: nothing said", env={"SHELL": "/bin/tcsh"},
+         files={".cshrc": "setenv PATH /opt/homebrew/bin:$PATH\n"}, not_says="isn't on PATH")
     case("tcsh, with a ~/.profile it doesn't read: told what to add", env={"SHELL": "/bin/tcsh"},
          files={".profile": f"{LINE}\n"}, says="Add /opt/homebrew/bin to PATH")
     case("fish: told fish's form", env={"SHELL": "/opt/homebrew/bin/fish"},
@@ -299,8 +326,10 @@ def problems(text: str, name: str) -> list[str]:
     case("~/.zprofile is a dangling link: nothing created, told the line", links={".zprofile": "<home>/gone"},
          expect={"gone": None}, says=LINE, not_says="Adding Homebrew")
     # A write that fails (here, into a directory that doesn't exist; chmod would not stop root).
-    case("the write fails: told the line, not counted", env={"ZDOTDIR": "<home>/missing"},
-         says="Could not write ~/missing/.zprofile")
+    case("ZDOTDIR's directory missing: told the line, nothing promised", env={"ZDOTDIR": "<home>/missing"},
+         says=LINE, not_says="Adding Homebrew")
+    case("the append fails: told the line, not counted", env={"FAIL_APPEND": "1"},
+         says="Could not write ~/.zprofile")
     case("a prefix with a space: told what to add, nothing written", env={"PREFIX": "/opt/home brew"},
          expect={".zprofile": None}, says="Add /opt/home brew/bin to PATH")
 
@@ -313,7 +342,8 @@ def problems(text: str, name: str) -> list[str]:
              {"HAS_BREW": "", "ARCH": "arm64"}, False, maybe),
             ("no brew, Apple silicon, no /etc/paths.d", {"HAS_BREW": "", "ARCH": "arm64"}, True, add),
             ("no brew, Intel", {"HAS_BREW": "", "ARCH": "x86_64"}, False, ""),
-            ("another shell", {"SHELL": "/bin/bash"}, False, tell)):
+            ("another shell", {"SHELL": "/bin/bash"}, False, tell),
+            ("ZDOTDIR's directory missing", {"ZDOTDIR": "<home>/missing"}, False, tell)):
         out = case(f"the plan, {label}", call="plan_row", env=env, no_paths_d=no_paths_d)
         rows = [line for line in out.splitlines() if "Homebrew on PATH" in line]
         if want and (len(rows) != 1 or not rows[0].endswith(want)):
@@ -382,7 +412,17 @@ def self_test() -> bool:
         ("the file written not recorded", '    CSA_BREW_RC_WRITTEN="$target"\n', ""),
         ("written to ~/.zshrc", 'target="${ZDOTDIR:-$HOME}/.zprofile"', 'target="${ZDOTDIR:-$HOME}/.zshrc"'),
         ("ZDOTDIR's files not read", 'local dir="${ZDOTDIR:-$HOME}" conf', 'local dir="$HOME" conf'),
-        ("ZDOTDIR's ~/.zshenv not read", '"$HOME/.zshenv" "$dir/.zshenv"', '"$dir/.zshenv"'),
+        ("both .zshenv files counted with ZDOTDIR set",
+         '      if [[ "$dir" == "$HOME" ]]; then printf \'%s\\n\' "$HOME/.zshenv"; fi\n',
+         '      printf \'%s\\n\' "$HOME/.zshenv" "$dir/.zshenv"\n'),
+        ("~/.zshenv never counted", 'if [[ "$dir" == "$HOME" ]]; then', "if false; then"),
+        ("aliases counted", "    /^[[:space:]]*alias[[:space:]]/ { next }\n", ""),
+        ("a trailing slash not accepted",
+         '        if (c == "/" && substr(rest, 1, 14) != "/brew shellenv") c = substr(rest, 2, 1)\n', ""),
+        ("tcsh's ~/.cshrc read beside ~/.tcshrc",
+         '      if [[ -e "$HOME/.tcshrc" ]]; then printf \'%s\\n\' "$HOME/.tcshrc"; else printf \'%s\\n\' "$HOME/.cshrc"; fi\n',
+         '      printf \'%s\\n\' "$HOME/.tcshrc" "$HOME/.cshrc"\n'),
+        ("a directory that can't be written promised", ' || [[ ! -e "$target" && ! -w "${target%/*}" ]]', ""),
         ("an unexported ZDOTDIR not noticed",
          'if [[ "${SHELL:-/bin/zsh}" == */zsh && -z "${ZDOTDIR-}" ]] && csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; then',
          "if false; then"),
@@ -391,7 +431,7 @@ def self_test() -> bool:
         ("bash's sourced ~/.bashrc not read",
          '          if csa_file_names_dir "$f" .bashrc; then printf \'%s\\n\' "$HOME/.bashrc"; fi\n', ""),
         ("bash's ~/.bashrc read when nothing sources it", 'if csa_file_names_dir "$f" .bashrc; then', "if true; then"),
-        ("tcsh read as another shell", "    */tcsh|*/csh) printf", "    */nothing) printf"),
+        ("tcsh read as another shell", "    */tcsh|*/csh)\n", "    */nothing)\n"),
         ("bash read as another shell", "    */bash)\n      # A login bash", "    */nothing)\n      # A login bash"),
         ("XDG_CONFIG_HOME ignored", 'conf="${XDG_CONFIG_HOME:-$HOME/.config}"', 'conf="$HOME/.config"'),
         ("written for any shell", 'if [[ "${SHELL:-/bin/zsh}" != */zsh || -z', "if [[ -z"),
@@ -400,7 +440,10 @@ def self_test() -> bool:
         ("any prefix written", "  case \"$1\" in *[!A-Za-z0-9/._+-]*) return 0 ;; esac\n", ""),
         ("written into anything", '[[ -e "$target" && ! -f "$target" ]]', "false"),
         ("a dangling link followed", '[[ -L "$target" && ! -e "$target" ]]', "false"),
-    ] + ([] if os.name != "nt" and os.geteuid() == 0 else [
+    ] + ([] if sys.platform != "darwin" else [
+        # Only macOS awk stops at a byte that isn't UTF-8; mawk and gawk read on.
+        ("the scan read as characters", "LC_ALL=C awk -v d=", "awk -v d="),
+    ]) + ([] if os.name != "nt" and os.geteuid() == 0 else [
         ("a read-only file written", ' ||\n     [[ -e "$target" && ! -w "$target" ]]', ""),
     ]) + [
         ("counted even when the write failed",

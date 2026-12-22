@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T20:43Z"
+SCRIPT_VERSION="2026-12-22T20:54Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -658,7 +658,11 @@ csa_brew_on_default_path() {
 csa_shell_startup_files() {
   local dir="${ZDOTDIR:-$HOME}" conf="${XDG_CONFIG_HOME:-$HOME/.config}" f
   case "${SHELL:-/bin/zsh}" in
-    */zsh) printf '%s\n' "$HOME/.zshenv" "$dir/.zshenv" "$dir/.zprofile" "$dir/.zshrc" "$dir/.zlogin" ;;
+    */zsh)
+      # zsh reads one .zshenv: ~/.zshenv, or $ZDOTDIR/.zshenv when ZDOTDIR was set before it started.
+      # With ZDOTDIR set, which one can't be told from here, so neither counts.
+      if [[ "$dir" == "$HOME" ]]; then printf '%s\n' "$HOME/.zshenv"; fi
+      printf '%s\n' "$dir/.zprofile" "$dir/.zshrc" "$dir/.zlogin" ;;
     */bash)
       # A login bash reads the first of these that exists, and .bashrc only when that one sources it.
       for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
@@ -669,22 +673,29 @@ csa_shell_startup_files() {
         fi
       done ;;
     */fish) printf '%s\n' "$conf/fish/config.fish" "$conf"/fish/conf.d/*.fish ;;
-    */tcsh|*/csh) printf '%s\n' "$HOME/.tcshrc" "$HOME/.cshrc" "$HOME/.login" ;;
+    */tcsh|*/csh)
+      # tcsh reads ~/.tcshrc, or ~/.cshrc when there's no ~/.tcshrc; then ~/.login.
+      if [[ -e "$HOME/.tcshrc" ]]; then printf '%s\n' "$HOME/.tcshrc"; else printf '%s\n' "$HOME/.cshrc"; fi
+      printf '%s\n' "$HOME/.login" ;;
     *)      printf '%s\n' "$HOME/.profile" ;;
   esac
 }
 
-# Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space):
-# $2 whole, followed by the end of the line, a separator or a quote, so /opt/homebrew/bin in a PATH
-# and not in an alias for /opt/homebrew/bin/python3; or followed by /brew shellenv, Homebrew's own
-# line. Regular files only: reading a FIFO would wait for a writer. One awk, not a pipe: under
-# pipefail a grep -q that stops early can fail the pipe it matched in.
+# Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space)
+# and outside an alias, which does nothing until it's used: $2 whole, with or without a trailing
+# slash, followed by the end of the line, a separator or a quote, so /opt/homebrew/bin in a PATH and
+# not in /opt/homebrew/bin/python3; or followed by /brew shellenv, Homebrew's own line. Regular files
+# only: reading a FIFO would wait for a writer. Bytes, not characters (LC_ALL=C): macOS awk stops at
+# a byte that isn't UTF-8, and a scan that stopped would add the line again on every run. One awk,
+# not a pipe: under pipefail a grep -q that stops early can fail the pipe it matched in.
 csa_file_names_dir() {
   [[ -f "$1" ]] || return 1
-  awk -v d="$2" -v q="'" '
+  LC_ALL=C awk -v d="$2" -v q="'" '
+    /^[[:space:]]*alias[[:space:]]/ { next }
     { sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); s = $0
       while ((i = index(s, d)) > 0) {
         rest = substr(s, i + length(d)); c = substr(rest, 1, 1)
+        if (c == "/" && substr(rest, 1, 14) != "/brew shellenv") c = substr(rest, 2, 1)
         if (c == "" || index(":;=) \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv") { found = 1; exit }
         s = substr(s, i + 1)
       }
@@ -709,8 +720,8 @@ csa_brew_shellenv_line() {
 
 # Where Homebrew's line goes for prefix $1: a zsh startup file; "-" to say what to add instead
 # (another login shell, a prefix it won't write, a ZDOTDIR set in ~/.zshenv but not exported to
-# this run, a target that isn't a regular file it can write or is a dangling link); or nothing when
-# no line is needed.
+# this run, a target that isn't a regular file it can write, a dangling link, or in a directory it
+# can't write); or nothing when no line is needed.
 csa_brew_shellenv_target() {
   local prefix="$1" f target
   if csa_brew_on_default_path "$prefix/bin"; then return 0; fi
@@ -726,7 +737,7 @@ csa_brew_shellenv_target() {
   target="${ZDOTDIR:-$HOME}/.zprofile"
   if [[ "${SHELL:-/bin/zsh}" != */zsh || -z "$(csa_brew_shellenv_line "$prefix")" ]] ||
      [[ -L "$target" && ! -e "$target" ]] || [[ -e "$target" && ! -f "$target" ]] ||
-     [[ -e "$target" && ! -w "$target" ]]; then
+     [[ -e "$target" && ! -w "$target" ]] || [[ ! -e "$target" && ! -w "${target%/*}" ]]; then
     printf '%s\n' "-"
   else
     printf '%s\n' "$target"
