@@ -89,8 +89,6 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
         "windows-update ps1": COMMAND,
         "open a new terminal window for claude code no flicker to take effect in future sessions":
             "on macOS the banner about reloading the shell covers it"},
-    ("macos-ai-tools.sh", "csa_show_todo_list", WIN): {
-        "0 thing 1": "a PowerShell format string; macOS says it in printf"},
     ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
     ("macos-work-tools.sh", "summary", MAC): {
         "your path has been updated": RELOAD, "source / zshrc": RELOAD,
@@ -121,11 +119,11 @@ def load_parity():
 PARITY = load_parity()
 PRINTS = {
     MAC: re.compile(r"(?:^|[;&|{]|\b(?:then|else|do|if|elif)\b|\))\s*!?\s*"
-                    r"(?:echo|info|success|warn|abort|printf|csa_todo_add|confirm|read)\b"),
-    WIN: re.compile(r"\b(?:Write-(?:Host|Info|Success|Warn|Err)|Add-CsaTodo|Confirm-Step|Read-Host|Abort)\b"),
+                    r"(?:echo|info|success|warn|abort|printf|csa_todo_add|csa_internal_todo|confirm|read)\b"),
+    WIN: re.compile(r"\b(?:Write-(?:Host|Info|Success|Warn|Err)|Add-CsaTodo|Add-CsaInternalTodo|Confirm-Step|Read-Host|Abort)\b"),
 }
 STRING = re.compile(r'"((?:[^"\\`]|\\.|`.)*)"|\'([^\']*)\'')
-VARIABLE = re.compile(r"\$\{[^}]*\}|\$\w+(?::\w+)?(?:\.\w+)*|%-?[0-9]*[sd]|\\n|`n|\\033\[[0-9;]*m|\s--?\s|[—║╔╗╚╝═]")
+VARIABLE = re.compile(r"\{\d+(?::[^}]*)?\}|\$\{[^}]*\}|\$\w+(?::\w+)?(?:\.\w+)*|%-?[0-9]*[sd]|\\n|`n|\\033\[[0-9;]*m|\s--?\s|[—║╔╗╚╝═]")
 BREAK = re.compile(r"[:;.,]\s|\s\(|[:;.,)]*$")
 
 
@@ -368,6 +366,8 @@ def self_test() -> int:
     gemini_body = real[win_ai][gemini:real[win_ai].index("\n}\n", gemini) + 3]
     case("a step whose end can't be found is reported", "can't read what install_gemini",
          [(win_ai, real[win_ai][gemini:], '\nfunction Install-Gemini {\n    Write-Warn "Install failed"\n')])
+    case("an internal setup's to-do says the same on both", "discard the debug log",
+         [(ai, "if it stops again, send the debug log", "if it stops again, discard the debug log")])
     case("a step that prints nothing on one side is compared", "install_gemini says",
          [(win_ai, gemini_body, "\nfunction Install-Gemini {\n}\n")])
     case("a comment after a print call is not printed", None,
@@ -389,12 +389,12 @@ def self_test() -> int:
          [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Host "Updating Gemini CLI" -ForegroundColor "Cyan"\n')])
     case("a heredoc written to a file is not said", None,
          [(ai, '    info "Updating Gemini CLI"\n',
-           '    info "Updating Gemini CLI"\n    cat >> "$HOME/.zshrc" <<\'EOF\'\nexport GEMINI_PROBE=1\nEOF\n')])
+           '    info "Updating Gemini CLI"\n    cat >> "$HOME/.zshrc" <<\'EOF\'\nexport GEMINI_PROBE=1\necho "Gemini shell ready"\nEOF\n')])
     case("a heredoc named in a comment is not one", None,
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI" # originally cat <<EOF\n')])
     case("a Windows print continued on the next line is read whole", 'says "requires a restart"',
          [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
-           '        Write-Info "Updating Gemini CLI"\n        Write-Warn "Installation" `\n            "requires a restart"\n')])
+           '        Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
     case("a print to /dev/stderr is said", 'says "probe pending"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
     case("a group written to a file is not said", None,
