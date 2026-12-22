@@ -280,6 +280,10 @@ def gemini():
     names = ("general", "sessionRetention", "maxAge")
     system, defaults = (Settings(p) for p in gemini_system_files())
     s = Settings(path)
+    # Gemini CLI can't read an empty settings file: it stops with an error and deletes nothing, so a
+    # period written there would start deleting once the file is fixed (#203).
+    for empty in (f for f in (s, system, defaults) if f.raw is not None and not f.raw.strip()):
+        return "note", f"{empty.shown} is empty, which Gemini CLI reads as an error and won't start. Left alone", None
     own = s.section(*names[:-1])
     if system.section(*names[:-1]):
         return "note", (f"how long conversations are kept is set in {system.shown}, which outranks yours when "

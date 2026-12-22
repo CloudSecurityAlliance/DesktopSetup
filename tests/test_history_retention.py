@@ -195,6 +195,19 @@ def what_it_cannot_read_it_leaves(tools):
                    f"{rule}: {out}")
 
 
+def an_empty_gemini_file_is_left(tools):
+    """Gemini CLI stops at an empty settings file, so it deletes nothing until that is fixed (#203).
+    Claude Code's still gets 90 days: whatever it makes of an empty file, that keeps more than its
+    default of 30."""
+    for raw in (b"", b"\n", b"  \r\n"):
+        with Home(tools) as h:
+            gem, claude = h.write(GEMINI, raw), h.write(CLAUDE, raw)
+            _, out = h.tool("apply")
+            expect(out["Gemini CLI"][0] == "note" and "is empty" in out["Gemini CLI"][1] and gem.read_bytes() == raw,
+                   f"{raw!r}: {out}")
+            expect(out["Claude Code"][0] == "done" and h.json(CLAUDE) == {"cleanupPeriodDays": 90}, f"{raw!r}: {out}")
+
+
 def rules_without_a_period_are_left(tools):
     """A rule that sets `enabled` or `maxCount` but no period means 30 days to Gemini CLI 0.33.0 and
     later, and no deletion by age to older ones, so adding a period is left to the user. Rules that
@@ -463,7 +476,7 @@ def the_step_never_ends_the_run(tools):
 CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a_choice_is_never_overridden,
          a_shorter_choice_is_raised_only_when_asked, what_it_cannot_read_it_leaves, a_count_is_reported,
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
-         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, rules_without_a_period_are_left, what_an_organization_set_is_left,
+         what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, rules_without_a_period_are_left, an_empty_gemini_file_is_left, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
          only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
          the_step_asks_before_raising, the_step_never_ends_the_run]
@@ -512,6 +525,7 @@ BREAKS = [
     (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if False:'),
     (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if "maxAge" not in rule and "enabled" in rule:'),
     (TOOL, '    if "maxAge" not in rule and ("enabled" in rule or count is not MISSING):', '    if "maxAge" not in rule and count is not MISSING:'),
+    (TOOL, '    for empty in (f for f in (s, system, defaults) if f.raw is not None and not f.raw.strip()):', '    for empty in ():'),
 ]
 
 

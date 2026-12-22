@@ -827,7 +827,8 @@ with someone's settings: it cuts nesting off at two levels by default and reform
   and its folders', pass a check of its own. Rather than copy that check, the step judges the person's
   settings with and without the file, and changes them only when both agree.
 - **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
-  them), a number a float can't hold, a byte-order mark.
+  them), a number a float can't hold, a byte-order mark. So is an empty Gemini CLI settings file:
+  Gemini CLI stops at one with an error, so it deletes nothing until the file is fixed.
 - **The file is written in place, not swapped for a new one.** A new file loses the old one's access
   list and links on both platforms, and a failed swap on Windows can lose the file itself. A copy of
   what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
