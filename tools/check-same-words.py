@@ -76,6 +76,8 @@ BANNER = ("important", "to use the newly installed tools", "either", "open a new
 ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("*", "install_plugins", MAC): {
         "update plugin marketplace repo": "names a variable in the script, which Windows calls $PluginMarketplaceRepos"},
+    ("*", "install_plugins", WIN): {
+        "update pluginmarketplacerepos": "names a variable in the script, which macOS calls the function plugin_marketplace_repo"},
     ("*", "setup_csa_internal_tools", MAC): {
         "see above": "Windows prints the error on the same line instead"},
     ("*", "summary", MAC): {"homebrew": BREW},
@@ -119,7 +121,7 @@ def load_parity():
 PARITY = load_parity()
 PRINTS = {
     MAC: re.compile(r"(?:^|[;&|{]|\b(?:then|else|do|if|elif)\b|\))\s*!?\s*"
-                    r"(?:echo|info|success|warn|error|abort|printf|csa_todo_add|csa_internal_todo|confirm|read)\b"),
+                    r"(?:echo|info|success|warn|error|abort|printf|summary_line|csa_todo_add|csa_internal_todo|confirm|read)\b"),
     WIN: re.compile(r"\b(?:Write-(?:Host|Info|Success|Warn|Err)|Add-CsaTodo|Add-CsaInternalTodo|Confirm-Step|Read-Host|Abort)\b"),
 }
 STRING = re.compile(r'"((?:[^"\\`]|\\.|`.)*)"|\'([^\']*)\'')
@@ -263,9 +265,12 @@ def phrases(lines: list[str], side: str) -> list[str]:
             printed = re.sub(r"""("(?:[^"`]|`.)*"|'[^']*')|\s-(?:ForegroundColor|BackgroundColor|Separator)\s+(?:"[^"]*"|'[^']*'|\S+)""",
                              lambda m: m.group(1) or " ", printed)
         if side == MAC:
-            printed = re.sub(r"\$\{\w+:?[-=]([^}$]*)\}", r" \1 ", printed)
+            printed = re.sub(r"\$\{\w+:?[-=+]([^{}]*)\}", r" \1 ", printed)   # ${x:-text}, ${x:+text}
         for double, single in STRING.findall(printed):
-            for part in VARIABLE.split((double or single).replace('\\"', '"').replace('`"', '"')):
+            text = (double or single).replace('\\"', '"').replace('`"', '"')
+            if side == WIN:
+                text = text.replace("`$", "")   # `$Name prints the name itself
+            for part in VARIABLE.split(text):
                 for piece in BREAK.split(part):
                     phrase = words(piece)
                     if len(phrase) > 3:
@@ -383,13 +388,19 @@ def self_test() -> int:
          [(ai, "if it stops again, send the debug log", "if it stops again, discard the debug log")])
     case("an internal setup's to-do says the same on both (Windows)", "discard the debug log",
          [(win_ai, "if it stops again, send the debug log", "if it stops again, discard the debug log")])
+    case("text printed when a value is set is said", 'says "try again later"',
+         [(ai, "Not raised${text:+: $text}", "Not raised${text:+. Try again later: $text}")])
+    case("a summary row is said", 'says "ready to use"',
+         [("macos-work-tools.sh", 'summary_line "$label" "installed"', 'summary_line "$label" "ready to use"')])
+    case("an escaped PowerShell variable name is said", "pluginrepositories",
+         [(win_ai, "`$PluginMarketplaceRepos", "`$PluginRepositories")])
     case("a default printed when a value is empty is said", 'says "no account needed"',
          [(ai, "${add_err:-<no stderr output>}", "${add_err:-<no account needed>}")])
     case("the error helper prints", 'says "restart the terminal"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    error "Restart the terminal"\n')])
     case("a message given by -Object is said", 'says "run the installer again"',
          [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Updating Gemini CLI"\n        Write-Host -Object "Run the installer again"\n')])
-    case("a PowerShell function written Name() is compared", 'says "updating gemini cli"',
+    case("a PowerShell function written Name() is compared", 'Install-Gemini says "removing gemini cli"',
          [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini() {\n"),
           (win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Removing Gemini CLI"\n')])
     case("a later command's redirect doesn't hide an earlier print", 'says "restart the terminal"',

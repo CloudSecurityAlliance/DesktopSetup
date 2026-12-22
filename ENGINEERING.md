@@ -659,7 +659,8 @@ Worth knowing individually:
   It compares words, not quoting or pairing: a copyable command that loses its quotes on one side
   still passes, and so do two instructions swapped between their commands. A print redirected with a
   numbered stream (`2>/dev/null`) and a here-string written to a file are reported rather than
-  skipped. `preflight` is exempt as a whole; check-plan-covers-steps.py checks its rows.
+  skipped. `preflight` is exempt as a whole; check-plan-covers-steps.py checks its rows. A
+  label held in a PowerShell table (`Label = "…"`) and printed by a loop is not read.
   A heredoc written to a file is skipped; one that is printed is reported as unreadable.
 - **`check-app-lists.py`** — the third kind of duplication: repeated *data* within one
   script. Each work-tools script declares its app sets once: on macOS `CSA_CORE_APPS`
