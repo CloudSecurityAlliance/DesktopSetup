@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:43Z"
+SCRIPT_VERSION="2026-12-22T03:50Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -712,20 +712,24 @@ node_plan_text() {
 
 # The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
 # unsure. install_node leaves a Node that isn't Homebrew's as it is, npm or not, and the npm tools
-# then skip (#232): missing. A Homebrew Node first on PATH without its npm is a keg that lost its
-# npm link: an upgrade restores it, but only when one is available, and `brew link` leaves an
-# already-linked keg as it is, so the plan can't know: unsure. With no Node on PATH, installing or
-# linking Homebrew's brings npm: there. npm is looked for first, so node_action's Homebrew calls
-# are made only when it is missing.
+# then skip (#232): missing. Only a fresh install of node@24 is sure to bring npm: there. Anything
+# else relies on a keg that is already installed and has lost its npm, and an upgrade restores it
+# only when one is available, while `brew link` leaves a keg Homebrew records as linked as it is,
+# whatever links are missing: the plan can't know, so unsure. npm is looked for first, so the
+# Homebrew calls are made only when it is missing.
 npm_forecast() {
+  local action
   if has_command npm; then
     echo there
-  elif [[ "$(node_action)" == foreign ]]; then
+    return 0
+  fi
+  action="$(node_action)"
+  if [[ "$action" == foreign ]]; then
     echo missing
-  elif has_command node; then
-    echo unsure
-  else
+  elif [[ "$action" == node24 ]] && ! brew list --formula node@24 >/dev/null 2>&1; then
     echo there
+  else
+    echo unsure
   fi
 }
 
