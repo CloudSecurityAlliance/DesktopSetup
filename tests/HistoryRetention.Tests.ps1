@@ -39,8 +39,8 @@ Describe '<_>: conversation history' -ForEach @('windows-ai-tools.ps1', 'windows
         BeforeEach {
             Mock Invoke-CsaHistoryTool {
                 $script:Calls += ($ToolArgs -join ' ')
-                if ($ToolArgs -contains '--raise') { return , @(Row 'done' 'Gemini CLI' 'now keeps conversations for 90 days') }
-                return , @((Row 'done' 'Claude Code' 'now keeps conversations for 90 days'), (Row 'short' 'Gemini CLI' 'set to delete conversations after 7d'))
+                if ($ToolArgs -contains '--raise') { return , @(Row 'done' 'Gemini CLI' 'now keeps conversations for at least 90 days') }
+                return , @((Row 'done' 'Claude Code' 'now keeps conversations for at least 90 days'), (Row 'short' 'Gemini CLI' 'set to delete conversations after 7d'))
             }
         }
 
@@ -49,7 +49,7 @@ Describe '<_>: conversation history' -ForEach @('windows-ai-tools.ps1', 'windows
             Setup-HistoryRetention
             $script:Asked | Should -Be 'Raise Gemini CLI to 90 days? [y/N]'
             $script:Calls | Should -Be @('apply', 'apply --raise gemini')
-            $script:Said | Should -Contain 'DONE Gemini CLI now keeps conversations for 90 days'
+            $script:Said | Should -Contain 'DONE Gemini CLI now keeps conversations for at least 90 days'
             $script:Said | Should -Contain 'WARN Gemini CLI: set to delete conversations after 7d'
         }
 

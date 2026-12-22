@@ -210,7 +210,9 @@ def rules_without_a_period_are_left(tools):
             if kind == "note":
                 expect(got[0] == "note" and "0.33.0" in got[1] and path.read_bytes() == before, f"{rule}: {got}")
             else:
-                expect(got[0] == "done" and h.json(GEMINI)["general"]["sessionRetention"] == {**rule, "maxAge": "90d"},
+                # "At least": an older Gemini CLI with deletion off keeps more (#203).
+                expect(got[0] == "done" and "at least 90 days" in got[1]
+                       and h.json(GEMINI)["general"]["sessionRetention"] == {**rule, "maxAge": "90d"},
                        f"{rule}: {got}, {h.json(GEMINI)}")
 
 

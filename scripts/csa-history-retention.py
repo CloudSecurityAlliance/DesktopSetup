@@ -330,7 +330,8 @@ def judge(s, rule, names):
     if "maxAge" not in rule:
         # maxAge alone: Gemini CLI merges it with its own defaults. Every version before 0.33.0 has
         # deletion off by default, so there it changes nothing; `enabled` is never written (#203).
-        return "set", f"deletes conversations after 30 days unless told otherwise; {s.shown} gets {DAYS} days{also}", (s, names, f"{DAYS}d")
+        return "set", (f"deletes conversations after 30 days unless told otherwise (from version 0.33.0); "
+                       f"{s.shown} gets {DAYS} days{also}"), (s, names, f"{DAYS}d")
     if hours(age) < DAYS * 24:
         return "short", f"set to delete conversations after {age}, in {s.shown}{also}", (s, names, f"{DAYS}d")
     return "note" if also else "ok", f"keeps conversations for {age}{also}", None
@@ -369,7 +370,8 @@ def main(argv: list) -> int:
             if change and argv[0] == "apply" and (kind == "set" or raised):
                 settings, names, value = change
                 settings.put(names, value)
-                kind, text = "done", f"now keeps conversations for {DAYS} days ({settings.shown})" + text[text.find(ALSO):] * (ALSO in text)
+                # "At least": deletion that is off, or paused by the client, keeps more (#203).
+                kind, text = "done", f"now keeps conversations for at least {DAYS} days ({settings.shown})" + text[text.find(ALSO):] * (ALSO in text)
         except Damaged as e:
             kind, text = "problem", f"{e}"
         except Unusable as e:
