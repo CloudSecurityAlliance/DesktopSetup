@@ -61,6 +61,7 @@ n=$(wc -l < "$CALLS" | tr -d ' ')
 case "$STREAM" in
   stdout) echo "reason $n: $1 $2 refused" ;;
   stderr) echo "reason $n: $1 $2 refused" >&2 ;;
+  both) echo "progress $n"; echo "reason $n: $1 $2 refused" >&2 ;;
 esac
 exit 1
 """
@@ -105,7 +106,8 @@ def run(text: str, call: str, stream: str, gitconfig: str = "", markets: str = "
              'CSA_MCP_NAME=csa-mcp CSA_MCP_URL=https://mcp.example CSA_MCP_GATE_REPO=o/r',
              "PLUGIN_LIST_URL_PUBLIC=https://lists.example/public PLUGIN_LIST_URL_INTERNAL=https://lists.example/internal"]
             + [function(text, h) for h in HELPERS] + [call, "echo AFTER"])
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CSA_"))}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("GIT_", "CSA_")) and k not in ("BASH_ENV", "ENV")}
         env.update({"PATH": f"{root}/bin{os.pathsep}{os.environ['PATH']}", "HOME": str(root),
                     "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
                     "CALLS": str(root / "calls"), "STREAM": stream, "MARKETS": markets})
@@ -122,6 +124,8 @@ def the_mcp_registration_shows_its_reason(texts: dict) -> None:
             out = run(text, "setup_csa_mcp_server", stream)
             expect("Failed to register Claude Code MCP server 'csa-mcp':\n      reason 2: mcp add refused\n" in out,
                    f"{name}: reason on {stream}: {out}")
+        out = run(text, "setup_csa_mcp_server", "both")
+        expect("\n      progress 2\nreason 2: mcp add refused\n" in out, f"{name}: a reason on both streams: {out}")
         out = run(text, "setup_csa_mcp_server", "none")
         expect("      <no output>\n" in out, f"{name}: no reason: {out}")
 
@@ -143,6 +147,9 @@ def a_plugin_install_shows_its_reason(texts: dict) -> None:
             out = run(text, "install_plugins", stream)
             expect("  ! demo@claude-plugins-official\n      reason 3: plugin install refused\n" in out,
                    f"{name}: on {stream}: {out}")
+        out = run(text, "install_plugins", "both")
+        expect("  ! demo@claude-plugins-official\n      progress 3\nreason 3: plugin install refused\n" in out,
+               f"{name}: a reason on both streams: {out}")
         out = run(text, "install_plugins", "none")
         expect("  ! demo@claude-plugins-official\n      <no output>\n" in out, f"{name}: no reason: {out}")
         # A marketplace that can't be added is reported with its reason too, not only counted.
@@ -171,6 +178,9 @@ MUTATIONS = (
     (a_plugin_install_shows_its_reason, "a plugin install keeps stdout only",
      'inst_err="$(claude plugin install "$plugin" 2>&1)"',
      'inst_err="$(claude plugin install "$plugin" 2>/dev/null)"'),
+    (a_plugin_install_shows_its_reason, "a plugin install keeps the first line only",
+     'inst_err="$(claude plugin install "$plugin" 2>&1)"',
+     'inst_err="$(claude plugin install "$plugin" 2>&1 | head -n 1)"'),
     (a_plugin_install_shows_its_reason, "a failed marketplace is only counted",
      """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""", ""),
     (a_plugin_install_shows_its_reason, "the old placeholder",
