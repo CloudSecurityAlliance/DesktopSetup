@@ -113,6 +113,16 @@ def _plan_row(text: str, name: str) -> str:
     return "plan_row() {\n" + match.group(0) + "}\n"
 
 
+def _row_at_top_level(text: str, name: str) -> bool:
+    """Whether preflight's Homebrew-on-PATH row runs on every plan: no if, case or loop is open
+    before it. _plan_row runs the row alone, so a condition around it would go unseen."""
+    body = _block(text, "preflight() {", name)
+    before = body[:body.index("\n  local brew_rc")]
+    opened = len(re.findall(r"^\s*(?:if|case|for|while|until)\b", before, re.M))
+    closed = len(re.findall(r"(?:^\s*|;\s*)(?:fi|esac|done)\b", before, re.M))
+    return opened == closed
+
+
 def _banner(text: str, name: str) -> str:
     """The summary's PATH reload banner, as a function."""
     match = re.search(r"^  # PATH reload banner.*\n(?:.*\n)*?^  fi\n", text, re.M)
@@ -370,11 +380,14 @@ def problems(text: str, name: str) -> list[str]:
     case("ZDOTDIR's directory missing: told the line, nothing promised", env={"ZDOTDIR": "<home>/missing"},
          files={".zshenv": "export ZDOTDIR=$HOME/missing\n"}, says=LINE, not_says="Adding Homebrew")
     case("the append fails: told the line, not counted", env={"FAIL_APPEND": "1"},
-         says="Could not write ~/.zprofile")
+         says="Could not write ~/.zprofile; its last line may be incomplete")
     case("a prefix with a space: told what to add, nothing written", env={"PREFIX": "/opt/home brew"},
          expect={".zprofile": None}, says="Add /opt/home brew/bin to PATH")
 
-    # The plan says what the run will do, from the same functions, in the preflight's own row.
+    # The plan says what the run will do, from the same functions, in the preflight's own row,
+    # which runs on every plan.
+    if not _row_at_top_level(text, name):
+        found.append(f"{name}: the plan's Homebrew-on-PATH row is inside a condition in preflight")
     add, tell = "add to ~/.zprofile, for new terminals", "tell you what to add, for new terminals"
     maybe = "add to ~/.zprofile, if Homebrew's installer doesn't add it to the system PATH"
     for label, env, no_paths_d, want in (
@@ -527,6 +540,12 @@ def self_test() -> bool:
          "  # PATH reload banner: only when", "  return 0\n  # PATH reload banner: only when"),
     ]
     runs = [(label, name, old, new) for label, old, new in both for name in NAMES] + one
+    for name in NAMES:  # the whole row wrapped in a condition, so the script still parses
+        row = re.search(r"^  local brew_rc.*\n(?:.*\n)*?^  elif \[\[ -n \"\$brew_rc\" \]\]; then\n.*\n^  fi\n",
+                        texts[name], re.M)
+        if row:
+            runs.append(("the plan's row only when Homebrew is found", name, row.group(0),
+                         "  if has_command brew; then\n" + row.group(0) + "  fi\n"))
     ok = True
     for label, name, old, new in runs:
         text = texts[name]

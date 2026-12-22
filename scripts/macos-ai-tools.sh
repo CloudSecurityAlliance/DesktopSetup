@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T21:31Z"
+SCRIPT_VERSION="2026-12-22T21:38Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1369,7 +1369,8 @@ csa_persist_brew_shellenv() {
     path_updated=1
     CSA_BREW_RC_WRITTEN="$target"
   else
-    warn "Could not write $(csa_tilde "$target"). Add this line to it yourself: $line"
+    # A write that failed part-way (a full disk) can leave part of the line: say so.
+    warn "Could not write $(csa_tilde "$target"); its last line may be incomplete, so check it. Add this line to it yourself: $line"
   fi
 }
 
