@@ -95,7 +95,8 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
     ("macos-work-tools.sh", "summary", MAC): {
         "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
-        "homebrew s line is in": RELOAD, "source that file too": RELOAD, "or open a new terminal": RELOAD,
+        "homebrew s line is in": RELOAD, "not / zprofile": RELOAD, "source that file instead": RELOAD,
+        "or open a new terminal": RELOAD,
         "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
         "macos-ai-tools sh bash -c s": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},
