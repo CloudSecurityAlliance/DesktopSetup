@@ -28,6 +28,11 @@ NAMES = ("macos-ai-tools.sh", "macos-plugins.sh", "macos-update.sh")
 STREAMS = ("stdout", "stderr")
 
 
+def said(n: int, what: str, stream: str) -> str:
+    """What the stand-in printed on its nth call: on "both", a progress line on stdout, then the reason."""
+    return (f"progress {n}\n" if stream == "both" else "") + f"reason {n}: {what} refused"
+
+
 def _posix_bash() -> str:
     r"""Absolute path to a POSIX bash, never a bare "bash": on Windows that resolves to
     C:\Windows\System32\bash.exe, the WSL launcher. The same helper as the other tests."""
@@ -107,7 +112,7 @@ def run(text: str, call: str, stream: str, gitconfig: str = "", markets: str = "
              "PLUGIN_LIST_URL_PUBLIC=https://lists.example/public PLUGIN_LIST_URL_INTERNAL=https://lists.example/internal"]
             + [function(text, h) for h in HELPERS] + [call, "echo AFTER"])
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("GIT_", "CSA_")) and k not in ("BASH_ENV", "ENV")}
+               if not k.startswith(("GIT_", "CSA_", "BASH_FUNC_")) and k not in ("BASH_ENV", "ENV")}
         env.update({"PATH": f"{root}/bin{os.pathsep}{os.environ['PATH']}", "HOME": str(root),
                     "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
                     "CALLS": str(root / "calls"), "STREAM": stream, "MARKETS": markets})
@@ -133,12 +138,12 @@ def the_mcp_registration_shows_its_reason(texts: dict) -> None:
 def a_marketplace_add_keeps_its_reason(texts: dict) -> None:
     call = 'csa_marketplace_add anthropics/skills || echo "GAVE UP: $CSA_ADD_ERR"'
     for name, text in texts.items():
-        for stream in STREAMS:
+        for stream in STREAMS + ("both",):
             out = run(text, call, stream)
-            expect("GAVE UP: reason 1: plugin marketplace refused\n" in out, f"{name}: on {stream}: {out}")
+            expect(f"GAVE UP: {said(1, 'plugin marketplace', stream)}\n" in out, f"{name}: on {stream}: {out}")
             # The second try, made when a git rule from an SSH setup sent the first to SSH (#152).
             out = run(text, call, stream, SSH_RULE)
-            expect("GAVE UP: reason 2: plugin marketplace refused\n" in out, f"{name}: retry on {stream}: {out}")
+            expect(f"GAVE UP: {said(2, 'plugin marketplace', stream)}\n" in out, f"{name}: retry on {stream}: {out}")
 
 
 def a_plugin_install_shows_its_reason(texts: dict) -> None:
@@ -153,10 +158,10 @@ def a_plugin_install_shows_its_reason(texts: dict) -> None:
         out = run(text, "install_plugins", "none")
         expect("  ! demo@claude-plugins-official\n      <no output>\n" in out, f"{name}: no reason: {out}")
         # A marketplace that can't be added is reported with its reason too, not only counted.
-        for stream in STREAMS:
+        for stream in STREAMS + ("both",):
             out = run(text, "install_plugins", stream, markets="none")
             expect("  ! marketplace anthropics/claude-plugins-official\n"
-                   "      reason 3: plugin marketplace refused\n" in out, f"{name}: marketplace on {stream}: {out}")
+                   f"      {said(3, 'plugin marketplace', stream)}\n" in out, f"{name}: marketplace on {stream}: {out}")
 
 
 CASES = (the_mcp_registration_shows_its_reason, a_marketplace_add_keeps_its_reason,
@@ -181,6 +186,13 @@ MUTATIONS = (
     (a_plugin_install_shows_its_reason, "a plugin install keeps the first line only",
      'inst_err="$(claude plugin install "$plugin" 2>&1)"',
      'inst_err="$(claude plugin install "$plugin" 2>&1 | head -n 1)"'),
+    (a_marketplace_add_keeps_its_reason, "a marketplace add keeps the first line only",
+     'CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1)"',
+     'CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 | head -n 1)"'),
+    (a_plugin_install_shows_its_reason, "a failed marketplace is shown by its first line only",
+     """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""",
+     """      CSA_ADD_ERR="${CSA_ADD_ERR%%$'\\n'*}"\n"""
+     """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n"""),
     (a_plugin_install_shows_its_reason, "a failed marketplace is only counted",
      """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""", ""),
     (a_plugin_install_shows_its_reason, "the old placeholder",
