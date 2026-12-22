@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T17:37Z"
+$ScriptVersion = "2026-12-22T17:46Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -47,7 +47,7 @@ $DevWingetApps = @(
 # label: ", " for the menu, ", and " for the next steps. macOS: csa_labels.
 function Join-Labels {
     param([object[]]$Apps, [string]$LastSep = ', ')
-    $labels = @($Apps | ForEach-Object { $_.Label })
+    $labels = @($Apps | Where-Object { $_ } | ForEach-Object { $_.Label })
     if ($labels.Count -le 1) { return ($labels -join '') }
     return (($labels[0..($labels.Count - 2)] -join ', ') + $LastSep + $labels[-1])
 }
@@ -642,7 +642,7 @@ function Select-Profile {
     Write-Host ""
     Write-Info "Select a profile:"
     Write-Host ""
-    Write-Host "  1) Core - Git, GitHub CLI, $(($CoreApps | ForEach-Object { $_.Label }) -join ', ')"
+    Write-Host "  1) Core - $(($CoreApps | ForEach-Object { $_.Label }) -join ', '), Git, GitHub CLI"
     Write-Host "  2) Core + Developer - adds $(($DevWingetApps | ForEach-Object { $_.Label }) -join ', '), Wrangler"
     Write-Host ""
 

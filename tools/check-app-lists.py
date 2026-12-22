@@ -176,7 +176,7 @@ REQUIRED = [
     (WIN, "Install-Core", "the core install", "$CoreApps", _loop(WIN, "CoreApps")),
     (WIN, "Install-Dev", "the developer install", "$DevWingetApps", _loop(WIN, "DevWingetApps")),
     (WIN, "Show-Summary", "the installed-apps lines", "$CoreApps", _loop(WIN, "CoreApps")),
-    (WIN, "Show-Summary", "the next steps", "$CoreApps", r"Sign in to \$\(Join-Labels \$CoreApps\b"),
+    (WIN, "Show-Summary", "the next steps", "$CoreApps", r"Sign in to \$\(Join-Labels \$CoreApps\s"),
 ]
 
 # The calls that install an app, and may not take a literal first argument anywhere in the script.
@@ -535,6 +535,9 @@ def self_test(verbose: bool) -> bool:
          swap(win, "Sign in to $(Join-Labels $CoreApps ', and ')",
               "Sign in to 1Password, Slack, Zoom, and Chrome"),
          ["'1Password', 'Slack', 'Zoom'", "Show-Summary does not build the next steps"])
+    case("the Windows next steps naming one entry of the list are reported", WIN,
+         swap(win, "Sign in to $(Join-Labels $CoreApps ', and ')", "Sign in to $(Join-Labels $CoreApps[0] ', and ')"),
+         ["Show-Summary does not build the next steps"])
     case("an Install-WingetPackage line restated in Install-Core is reported", WIN,
          swap(win, "foreach ($app in $CoreApps) { Install-WingetPackage $app.Label $app.Id }",
               'Install-WingetPackage "Slack" "SlackTechnologies.Slack"'),
