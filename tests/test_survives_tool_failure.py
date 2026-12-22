@@ -236,6 +236,40 @@ def main() -> int:
             check(f"TODO: Install Node.js with npm, then run this script again: {tool} was skipped" in out,
                   f"the skip of {tool} goes on the to-do list")
 
+    # A pending Homebrew -> npm migration must not uninstall anything when npm is missing: the
+    # Homebrew copy is the only one there is, and nothing could replace it. Each function runs
+    # with its migration pending and a brew that records every call.
+    for func, tool, var in (("install_codex", "Codex CLI", "codex_needs_migration"),
+                            ("install_gemini", "Gemini CLI", "gemini_needs_migration")):
+        print(f"\nmacos-ai-tools.sh :: {func} with a Homebrew migration pending and no npm (#232)")
+        source = ROOT / "scripts" / "macos-ai-tools.sh"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            (tmp / "bin").mkdir()
+            log = tmp / "brew.log"
+            brew = tmp / "bin" / "brew"
+            brew.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n', encoding="utf-8")
+            brew.chmod(0o755)
+            mig = func.replace("install_", "migrate_")
+            harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                       + extract(source, "has_command") + "\n"
+                       + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
+                         'csa_todo_add() { echo "TODO: $2"; }\n'
+                         'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                       + f'{var}=brew\ncodex_brew_kind=cask\n'
+                       + extract(source, mig) + "\n"
+                       + extract(source, func) + f"\n{func}\necho SURVIVED\n")
+            h = tmp / "h.sh"
+            h.write_text(harness, encoding="utf-8")
+            # sh, for the stub's shebang; PATH holds no npm.
+            p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                               env={**base_env(), "PATH": f"{tmp / 'bin'}:/bin", "HOME": str(tmp)})
+            out = p.stdout + p.stderr
+            calls = log.read_text(encoding="utf-8") if log.exists() else ""
+        check("SURVIVED" in out and p.returncode == 0, f"the run carries on (rc {p.returncode})")
+        check(calls == "", f"the Homebrew {tool} is left installed (brew was called with: {calls.strip() or 'nothing'})")
+        check(f"WARN: npm not found; skipping {tool}." in out, f"it says it skipped {tool}")
+
     print()
     if failures:
         print(f"FAILED: {len(failures)} check(s)")

@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:18Z"
+SCRIPT_VERSION="2026-12-22T02:22Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -969,7 +969,7 @@ summary() {
   fi
   if has_command node; then
     echo "  Node.js ........... $(get_version node --version)"
-    echo "  npm ............... $(get_version npm --version)"
+    echo "  npm ............... $(get_version npm --version || true)$(has_command npm || echo "not found")"
   fi
   if has_command git; then
     echo "  Git ............... $(get_version git --version)"

@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T02:18Z"
+$ScriptVersion = "2026-12-22T02:22Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -1051,6 +1051,7 @@ function Show-Summary {
     if (Has-Command node) {
         $nodeVer = Get-ToolVersion node '--version'
         $npmVer  = Get-ToolVersion npm '--version'
+        if (-not (Has-Command npm)) { $npmVer = 'not found' }
         Write-Host "  Node.js ........... $nodeVer"
         Write-Host "  npm ............... $npmVer"
     }

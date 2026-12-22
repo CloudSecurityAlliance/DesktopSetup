@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T02:18Z"
+$ScriptVersion = "2026-12-22T02:22Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2092,15 +2092,16 @@ function Install-Claude {
 }
 
 function Install-Codex {
-    if ($script:codexMigration) {
-        Migrate-Codex
-    }
-
+    # The to-do keeps the skip from scrolling past unseen (#232). Checked before the migration,
+    # which uninstalls the winget copy: without npm nothing could replace it.
     if (-not (Has-Command npm)) {
-        # The to-do keeps the skip from scrolling past unseen (#232).
         Write-Warn "npm not found; skipping Codex CLI. Install Node.js with npm, then run this script again"
         $null = Add-CsaTodo 43 "Install Node.js with npm, then run this script again: Codex CLI was skipped"
         return
+    }
+
+    if ($script:codexMigration) {
+        Migrate-Codex
     }
 
     # `install -g <pkg>@latest`, never `update -g <pkg>` (#153): npm updates only what npm
@@ -2782,6 +2783,7 @@ function Show-Summary {
     if (Has-Command node) {
         $nodeVer = Get-ToolVersion node '--version'
         $npmVer  = Get-ToolVersion npm '--version'
+        if (-not (Has-Command npm)) { $npmVer = 'not found' }
         Write-Host "  Node.js ........... $nodeVer"
         Write-Host "  npm ............... $npmVer"
     }

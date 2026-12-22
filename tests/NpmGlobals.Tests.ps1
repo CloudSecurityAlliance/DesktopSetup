@@ -124,6 +124,19 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'Failed to update Codex CLI' }
     }
 
+    It 'with no npm, leaves a winget Codex CLI it would have migrated (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Add-CsaTodo { $true }
+        Mock Migrate-Codex {}
+        $script:codexMigration = 'winget'
+        try {
+            Reset-FakeNpm
+            Install-Codex
+            Should -Invoke Migrate-Codex -Times 0 -Exactly
+            @($global:NpmCalls).Count | Should -Be 0
+        } finally { $script:codexMigration = '' }
+    }
+
     It 'with no npm, says what to do and puts each skipped CLI on the to-do list (#232)' {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
         Mock Add-CsaTodo { $true }
