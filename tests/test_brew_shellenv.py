@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -98,7 +99,8 @@ def _block(text: str, start: str, name: str) -> str:
 
 def _plan_row(text: str, name: str) -> str:
     """The lines of preflight that print the Homebrew-on-PATH row, as a function."""
-    match = re.search(r"^  local brew_rc\n(?:.*\n)*?^  fi\n", _block(text, "preflight() {", name), re.M)
+    match = re.search(r"^  local brew_rc.*\n(?:.*\n)*?^  elif \[\[ -n \"\$brew_rc\" \]\]; then\n.*\n^  fi\n",
+                      _block(text, "preflight() {", name), re.M)
     if not match:
         raise AssertionError(f"{name}: preflight has no Homebrew-on-PATH row")
     return "plan_row() {\n" + match.group(0) + "}\n"
@@ -125,15 +127,18 @@ def run(text: str, name: str, call: str, home: pathlib.Path, etc: pathlib.Path, 
                   _block(text, "summary() {", name)]
     parts.append(f'{call}\necho "path_updated=$path_updated"')
     program = home.parent / "run.sh"
-    script = "\n".join(parts).replace("/etc/paths", f"{etc}/paths")
+    script = "\n".join(parts).replace("/etc/paths", shlex.quote(etc.as_posix()) + "/paths")
     program.write_bytes(script.encode("utf-8") + b"\n")
     clean = {k: v for k, v in os.environ.items()
              if not (k.startswith(("BASH_FUNC_", "CSA_")) or
-                     k in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR", "NONINTERACTIVE",
-                           "PREFIX", "HAS_BREW", "ARCH"})}
+                     k in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR", "XDG_CONFIG_HOME",
+                           "NONINTERACTIVE", "PREFIX", "HAS_BREW", "ARCH"})}
     base = {"HOME": str(home), "SHELL": "/bin/zsh", "PREFIX": "/opt/homebrew", "HAS_BREW": "1"}
-    done = subprocess.run([BASH, str(program)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          encoding="utf-8", env={**clean, **base, **env}, timeout=60)
+    try:
+        done = subprocess.run([BASH, str(program)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              encoding="utf-8", env={**clean, **base, **env}, timeout=20)
+    except subprocess.TimeoutExpired:
+        return f"HUNG: `{call}` did not finish in 20 seconds"
     if done.returncode != 0:
         raise AssertionError(f"{name}: `{call}` exited {done.returncode}: {done.stdout.strip()[-300:]}")
     return done.stdout
@@ -145,6 +150,7 @@ def problems(text: str, name: str) -> list[str]:
     def case(label: str, call: str = "install_homebrew", env: dict[str, str] | None = None,
              files: dict[str, str] | None = None, links: dict[str, str] | None = None,
              etc_d: dict[str, str] | None = None, no_paths_d: bool = False,
+             paths: str = "/usr/local/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n", fifos: tuple[str, ...] = (),
              expect: dict[str, str | None] | None = None, updated: int = 0,
              says: str = "", not_says: str = "") -> str:
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,7 +158,7 @@ def problems(text: str, name: str) -> list[str]:
             home, etc = root / "home", root / "etc"
             home.mkdir()
             etc.mkdir()
-            (etc / "paths").write_text("/usr/local/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n", encoding="utf-8")
+            (etc / "paths").write_text(paths, encoding="utf-8")
             if not no_paths_d:
                 (etc / "paths.d").mkdir()
                 for rel, body in (etc_d or {}).items():
@@ -164,8 +170,13 @@ def problems(text: str, name: str) -> list[str]:
             for rel, to in (links or {}).items():
                 (home / rel).parent.mkdir(parents=True, exist_ok=True)
                 (home / rel).symlink_to(to.replace("<home>", str(home)))
+            for rel in fifos:
+                os.mkfifo(home / rel)
             out = run(text, name, call.replace("<home>", str(home)), home, etc,
                       {k: v.replace("<home>", str(home)) for k, v in (env or {}).items()})
+            if out.startswith("HUNG: "):
+                found.append(f"{name}: {label}: {out[6:]}")
+                return out
             for rel, body in (expect or {}).items():
                 path = home / rel
                 got = path.read_text(encoding="utf-8") if path.is_file() else None
@@ -198,9 +209,16 @@ def problems(text: str, name: str) -> list[str]:
          expect={".zprofile": WRITTEN, ".zshrc": f"# {LINE}\n"}, updated=1)
     case("a bare `brew shellenv`: the line is added", files={".zshrc": 'eval "$(brew shellenv)"\n'},
          expect={".zprofile": WRITTEN}, updated=1)
+    case("the prefix only in a trailing comment: the line is added",
+         files={".zshrc": "export EDITOR=vim # /opt/homebrew/bin\n"}, expect={".zprofile": WRITTEN}, updated=1)
+    if hasattr(os, "mkfifo"):
+        case("a FIFO among the startup files: skipped, not waited on", fifos=(".zshrc",),
+             expect={".zprofile": WRITTEN}, updated=1)
     # What's on every shell's PATH already.
     case("Intel's /usr/local, in /etc/paths: nothing written", env={"PREFIX": "/usr/local"},
          expect={".zprofile": None})
+    case("Intel's /usr/local, taken out of /etc/paths: the line is added", env={"PREFIX": "/usr/local"},
+         paths="/usr/bin\n/bin\n", expect={".zprofile": '\neval "$(/usr/local/bin/brew shellenv)"\n'}, updated=1)
     case("a prefix in /etc/paths.d (Homebrew's installer, or .pkg): nothing written",
          etc_d={"homebrew": "/opt/homebrew/bin\n"}, expect={".zprofile": None})
     case("brew --prefix fails: nothing written", env={"PREFIX": ""}, expect={".zprofile": None})
@@ -213,6 +231,9 @@ def problems(text: str, name: str) -> list[str]:
          expect={"zdot/.zprofile": WRITTEN}, updated=1)
     case("ZDOTDIR, set up in ~/.zshenv: nothing written", env={"ZDOTDIR": "<home>/zdot"},
          files={"zdot/.keep": "", ".zshenv": f"{LINE}\n"}, expect={"zdot/.zprofile": None})
+    case("ZDOTDIR set in ~/.zshenv, not exported: told the line, nothing written",
+         files={".zshenv": "ZDOTDIR=$HOME/zdot\n", "zdot/.keep": ""},
+         expect={".zprofile": None, "zdot/.zprofile": None}, says=LINE, not_says="Adding Homebrew")
     # Other login shells: told the line in their form, unless their own files set Homebrew up.
     case("bash: told the line, nothing written", env={"SHELL": "/bin/bash"},
          expect={".zprofile": None, ".bash_profile": None}, says=LINE)
@@ -220,11 +241,24 @@ def problems(text: str, name: str) -> list[str]:
          files={".bash_profile": f"{LINE}\n"}, not_says="isn't on PATH")
     case("bash, with a leftover ~/.zprofile it doesn't read: told the line", env={"SHELL": "/bin/bash"},
          files={".zprofile": f"{LINE}\n"}, says=LINE)
+    case("bash, set up in ~/.bashrc: nothing said", env={"SHELL": "/bin/bash"},
+         files={".bashrc": f"{LINE}\n"}, not_says="isn't on PATH")
+    case("bash, set up in ~/.profile behind an empty ~/.bash_profile: told the line", env={"SHELL": "/bin/bash"},
+         files={".bash_profile": "", ".profile": f"{LINE}\n"}, says=LINE)
+    case("tcsh: told what to add, not a line it can't run", env={"SHELL": "/bin/tcsh"},
+         says="Add /opt/homebrew/bin to PATH", not_says="eval")
     case("fish: told fish's form", env={"SHELL": "/opt/homebrew/bin/fish"},
          says="/opt/homebrew/bin/brew shellenv | source", not_says="eval")
     case("fish, set up in conf.d: nothing said", env={"SHELL": "/opt/homebrew/bin/fish"},
          files={".config/fish/conf.d/brew.fish": "/opt/homebrew/bin/brew shellenv | source\n"},
          not_says="isn't on PATH")
+    case("fish, set up under XDG_CONFIG_HOME: nothing said",
+         env={"SHELL": "/opt/homebrew/bin/fish", "XDG_CONFIG_HOME": "<home>/xdg"},
+         files={"xdg/fish/config.fish": "/opt/homebrew/bin/brew shellenv | source\n"}, not_says="isn't on PATH")
+    case("fish, with a leftover ~/.config it doesn't read: told fish's form",
+         env={"SHELL": "/opt/homebrew/bin/fish", "XDG_CONFIG_HOME": "<home>/xdg"},
+         files={".config/fish/config.fish": "/opt/homebrew/bin/brew shellenv | source\n"},
+         says="/opt/homebrew/bin/brew shellenv | source")
     # Where the line goes.
     case("~/.zprofile links to a regular file: written through it",
          files={"dotfiles/zprofile": "# mine\n"}, links={".zprofile": "<home>/dotfiles/zprofile"},
@@ -233,19 +267,21 @@ def problems(text: str, name: str) -> list[str]:
          says=LINE, not_says="Adding Homebrew")
     case("~/.zprofile is a directory: left alone, told the line", files={".zprofile/x": ""},
          says=LINE, not_says="Adding Homebrew")
+    case("~/.zprofile is a dangling link: nothing created, told the line", links={".zprofile": "<home>/gone"},
+         expect={"gone": None}, says=LINE, not_says="Adding Homebrew")
     # A write that fails (here, into a directory that doesn't exist; chmod would not stop root).
     case("the write fails: told the line, not counted", env={"ZDOTDIR": "<home>/missing"},
          says="Could not write ~/missing/.zprofile")
-    spaced = 'eval "$(/opt/home\\ brew/bin/brew shellenv)"'
-    case("a prefix with a space: quoted", env={"PREFIX": "/opt/home brew"},
-         expect={".zprofile": f"\n{spaced}\n"}, updated=1)
+    case("a prefix with a space: told what to add, nothing written", env={"PREFIX": "/opt/home brew"},
+         expect={".zprofile": None}, says="Add /opt/home brew/bin to PATH")
 
     # The plan says what the run will do, from the same functions, in the preflight's own row.
-    add, tell = "add to ~/.zprofile, for new terminals", "tell you the line to add (your shell isn't zsh)"
+    add, tell = "add to ~/.zprofile, for new terminals", "tell you what to add, for new terminals"
+    maybe = "add to ~/.zprofile, if Homebrew's installer doesn't add it to the system PATH"
     for label, env, no_paths_d, want in (
             ("brew found", {}, False, add),
-            ("no brew, Apple silicon: its installer adds /etc/paths.d/homebrew",
-             {"HAS_BREW": "", "ARCH": "arm64"}, False, ""),
+            ("no brew, Apple silicon: its installer may add /etc/paths.d/homebrew",
+             {"HAS_BREW": "", "ARCH": "arm64"}, False, maybe),
             ("no brew, Apple silicon, no /etc/paths.d", {"HAS_BREW": "", "ARCH": "arm64"}, True, add),
             ("no brew, Intel", {"HAS_BREW": "", "ARCH": "x86_64"}, False, ""),
             ("another shell", {"SHELL": "/bin/bash"}, False, tell)):
@@ -264,11 +300,12 @@ def problems(text: str, name: str) -> list[str]:
             found.append(f"{name}: the banner is {'missing' if updated else 'shown'} with path_updated={updated}")
         if "source ~/.zshrc" in out:
             found.append(f"{name}: the banner still names ~/.zshrc")
-    for written, note in (("<home>/zdot/.zprofile", True), ("<home>/.zprofile", False)):
-        out = case(f"the banner's note, Homebrew's line in {written}", updated=1,
-                   call=f'path_updated=1; CSA_BREW_RC_WRITTEN="{written}"; banner')
+    for env, files, note in (({"ZDOTDIR": "<home>/zdot"}, {"zdot/.keep": ""}, True), ({}, {}, False)):
+        out = case(f"the banner's note, ZDOTDIR {'set' if note else 'unset'}", call="install_homebrew; banner",
+                   env=env, files=files, updated=1)
         if (NOTE in out) != note:
-            found.append(f"{name}: the banner {'omits' if note else 'shows'} the note for {written}")
+            found.append(f"{name}: the banner {'omits' if note else 'shows'} the note with ZDOTDIR "
+                         f"{'set' if note else 'unset'}")
     return found
 
 
@@ -296,40 +333,49 @@ def self_test() -> bool:
          "  ensure_brew_in_path\n}\n"),
         ("the user's setup not looked for",
          '    if csa_file_names_dir "$f" "$prefix/bin"; then return 0; fi\n', "    :\n"),
-        ("comments counted as a setup", "'!/^[[:space:]]*#/ && index($0, d)", "'index($0, d)"),
-        ("a bare `brew shellenv` counted as a setup", "index($0, d) { found",
-         "(index($0, d) || /brew shellenv/) { found"),
+        ("comments counted as a setup", 'sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); ', ""),
+        ("trailing comments counted as a setup", ' sub(/[[:space:]]#.*/, "");', ""),
+        ("a bare `brew shellenv` counted as a setup", "if (index($0, d))", "if (index($0, d) || /brew shellenv/)"),
+        ("FIFOs read", '  [[ -f "$1" ]] || return 1\n', ""),
         ("/etc/paths.d not read", 'grep -qsxF "$1" /etc/paths /etc/paths.d/* 2>/dev/null',
          'grep -qsxF "$1" /etc/paths 2>/dev/null'),
+        ("Intel's prefix assumed on PATH", 'csa_brew_on_default_path() {\n  grep',
+         'csa_brew_on_default_path() {\n  [[ "$1" == /usr/local/bin ]] && return 0\n  grep'),
         ("the default PATH not consulted",
          '  if csa_brew_on_default_path "$prefix/bin"; then return 0; fi\n', ""),
         ("path_updated not set", "    path_updated=1\n    CSA_BREW_RC_WRITTEN", "    CSA_BREW_RC_WRITTEN"),
-        ("written to ~/.zshrc", '    */zsh) printf \'%s\\n\' "${ZDOTDIR:-$HOME}/.zprofile" ;;',
-         '    */zsh) printf \'%s\\n\' "${ZDOTDIR:-$HOME}/.zshrc" ;;'),
-        ("ZDOTDIR's files not read", '  local dir="${ZDOTDIR:-$HOME}"\n', '  local dir="$HOME"\n'),
+        ("the file written not recorded", '    CSA_BREW_RC_WRITTEN="$target"\n', ""),
+        ("written to ~/.zshrc", 'target="${ZDOTDIR:-$HOME}/.zprofile"', 'target="${ZDOTDIR:-$HOME}/.zshrc"'),
+        ("ZDOTDIR's files not read", 'local dir="${ZDOTDIR:-$HOME}" conf', 'local dir="$HOME" conf'),
         ("ZDOTDIR's ~/.zshenv not read", '"$HOME/.zshenv" "$dir/.zshenv"', '"$dir/.zshenv"'),
-        ("zsh's files read for every shell", "    */bash) printf '%s\\n' \"$HOME/.bash_profile\"",
-         "    */nothing) printf '%s\\n' \"$HOME/.bash_profile\""),
-        ("written for any shell", "    *)     printf '%s\\n' \"-\" ;;\n",
-         "    *)     printf '%s\\n' \"${ZDOTDIR:-$HOME}/.zprofile\" ;;\n"),
-        ("fish told the eval form", "    */fish) printf '%s shellenv | source\\n' \"$brew_q\" ;;\n", ""),
-        ("the prefix not quoted", "brew_q=\"$(printf '%q' \"$1/bin/brew\")\"", 'brew_q="$1/bin/brew"'),
-        ("written into anything", '  if [[ -e "$target" && ! -f "$target" ]]; then', "  if false; then"),
+        ("an unexported ZDOTDIR not noticed",
+         '{ [[ -z "${ZDOTDIR-}" ]] && csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; }', "false"),
+        ("bash's other files read", '        if [[ -e "$f" ]]; then printf \'%s\\n\' "$f"; break; fi\n',
+         '        printf \'%s\\n\' "$f"\n'),
+        ("bash's ~/.bashrc not read", '      printf \'%s\\n\' "$HOME/.bashrc" ;;', "      ;;"),
+        ("bash read as another shell", "    */bash)\n      # A login bash", "    */nothing)\n      # A login bash"),
+        ("XDG_CONFIG_HOME ignored", 'conf="${XDG_CONFIG_HOME:-$HOME/.config}"', 'conf="$HOME/.config"'),
+        ("written for any shell", 'if [[ "${SHELL:-/bin/zsh}" != */zsh || -z', "if [[ -z"),
+        ("fish told the eval form", "    */fish) printf '%s/bin/brew shellenv | source\\n' \"$1\" ;;\n", ""),
+        ("every shell told the eval form", "    */zsh|*/bash|*/sh|*/ksh|*/dash) printf", "    *) printf"),
+        ("any prefix written", "  case \"$1\" in *[!A-Za-z0-9/._+-]*) return 0 ;; esac\n", ""),
+        ("written into anything", '[[ -e "$target" && ! -f "$target" ]]', "false"),
+        ("a dangling link followed", '[[ -L "$target" && ! -e "$target" ]]', "false"),
         ("counted even when the write failed",
          '  if printf \'\\n%s\\n\' "$line" >> "$target"; then\n    path_updated=1\n',
          '  path_updated=1\n  if printf \'\\n%s\\n\' "$line" >> "$target"; then\n'),
         ("the plan guesses Intel on Apple silicon", '  elif [[ "$(uname -m)" == arm64 ]]; then',
          '  elif [[ "$(uname -m)" == never ]]; then'),
-        ("the plan ignores Homebrew's own /etc/paths.d entry",
-         "    if [[ -d /etc/paths.d ]]; then return 0; fi\n", ""),
+        ("the plan certain of a write Homebrew's installer may make unneeded",
+         '    if [[ -d /etc/paths.d ]]; then maybe="?"; fi\n', ""),
         ("the plan's row not from the shared function", 'brew_rc="$(csa_brew_shellenv_plan_target)"', 'brew_rc=""'),
         ("the banner's note left out", "      echo \"  Homebrew's line is in", "      : \"  Homebrew's line is in"),
     ]
     one = [
         ("the plan's row dropped", "macos-ai-tools.sh",
-         '    echo "  Homebrew on PATH .. add to $(csa_tilde "$brew_rc"), for new terminals"\n', "    :\n"),
+         '    echo "  Homebrew on PATH .. add to $(csa_tilde "$brew_rc")$brew_when"\n', "    :\n"),
         ("the plan's row dropped", "macos-work-tools.sh",
-         '    plan_line "Homebrew on PATH" "add to $(csa_tilde "$brew_rc"), for new terminals"\n', "    :\n"),
+         '    plan_line "Homebrew on PATH" "add to $(csa_tilde "$brew_rc")$brew_when"\n', "    :\n"),
         ("the banner shown on every run", "macos-work-tools.sh",
          '  if [[ "${path_updated}" == "1" ]]; then\n    echo ""\n    printf', '  if true; then\n    echo ""\n    printf'),
         ("the banner never shown", "macos-work-tools.sh",

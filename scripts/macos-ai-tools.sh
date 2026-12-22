@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T20:23Z"
+SCRIPT_VERSION="2026-12-22T20:36Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -811,12 +811,16 @@ preflight() {
   else
     echo "  Homebrew .......... install"
   fi
-  local brew_rc
+  local brew_rc brew_when=", for new terminals"
   brew_rc="$(csa_brew_shellenv_plan_target)"
+  if [[ "${brew_rc:0:1}" == "?" ]]; then
+    brew_rc="${brew_rc:1}"
+    brew_when=", if Homebrew's installer doesn't add it to the system PATH"
+  fi
   if [[ "$brew_rc" == - ]]; then
-    echo "  Homebrew on PATH .. tell you the line to add (your shell isn't zsh)"
+    echo "  Homebrew on PATH .. tell you what to add$brew_when"
   elif [[ -n "$brew_rc" ]]; then
-    echo "  Homebrew on PATH .. add to $(csa_tilde "$brew_rc"), for new terminals"
+    echo "  Homebrew on PATH .. add to $(csa_tilde "$brew_rc")$brew_when"
   fi
 
   # Node.js: what install_node will do (#228).
@@ -1194,6 +1198,7 @@ install_homebrew() {
 # user added the `brew shellenv` line the installer printed. ensure_brew_in_path's eval lasts
 # only for this run (#247). These add Homebrew's line to the file it names for zsh, only when
 # nothing the login shell reads already puts Homebrew's bin on PATH, so a rerun changes nothing.
+# Where they can't tell which file that is, they say what to add instead of guessing.
 # Identical in macos-ai-tools.sh and macos-work-tools.sh.
 
 # Whether a directory is on every new shell's PATH without help, from /etc/paths and
@@ -1204,63 +1209,81 @@ csa_brew_on_default_path() {
 
 # The startup files the user's login shell reads, where a Homebrew setup would be.
 csa_shell_startup_files() {
-  local dir="${ZDOTDIR:-$HOME}"
+  local dir="${ZDOTDIR:-$HOME}" conf="${XDG_CONFIG_HOME:-$HOME/.config}" f
   case "${SHELL:-/bin/zsh}" in
-    */zsh)  printf '%s\n' "$HOME/.zshenv" "$dir/.zshenv" "$dir/.zprofile" "$dir/.zshrc" "$dir/.zlogin" ;;
-    */bash) printf '%s\n' "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME/.bashrc" ;;
-    */fish) printf '%s\n' "$HOME/.config/fish/config.fish" "$HOME"/.config/fish/conf.d/*.fish ;;
+    */zsh) printf '%s\n' "$HOME/.zshenv" "$dir/.zshenv" "$dir/.zprofile" "$dir/.zshrc" "$dir/.zlogin" ;;
+    */bash)
+      # A login bash reads the first of these that exists, and .bashrc when that sources it.
+      for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [[ -e "$f" ]]; then printf '%s\n' "$f"; break; fi
+      done
+      printf '%s\n' "$HOME/.bashrc" ;;
+    */fish) printf '%s\n' "$conf/fish/config.fish" "$conf"/fish/conf.d/*.fish ;;
     *)      printf '%s\n' "$HOME/.profile" ;;
   esac
 }
 
-# Whether file $1 has a line that isn't a comment and contains $2, as a fixed string. One awk,
-# not a pipe: under pipefail a grep -q that stops early can fail the pipe it matched in.
+# Whether regular file $1 has $2, as a fixed string, outside a comment (a # at the start of a line
+# or after a space). Regular files only: reading a FIFO would wait for a writer. One awk, not a
+# pipe: under pipefail a grep -q that stops early can fail the pipe it matched in.
 csa_file_names_dir() {
-  awk -v d="$2" '!/^[[:space:]]*#/ && index($0, d) { found = 1; exit } END { exit !found }' "$1" 2>/dev/null
+  [[ -f "$1" ]] || return 1
+  awk -v d="$2" '{ sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); if (index($0, d)) { found = 1; exit } } END { exit !found }' "$1" 2>/dev/null
 }
 
-# Where Homebrew's line has to go for prefix $1: a file, "-" when the login shell isn't zsh (told
-# what to add, not written for), or nothing when no line is needed.
+# Homebrew's line for the login shell, or nothing where there's no line to give: a shell with
+# another syntax, or a prefix with characters a shell would read (only plain path characters are
+# written, unquoted, so the line names the prefix exactly as the files are searched for it). The
+# plain `brew shellenv`, which every Homebrew accepts, not the installer's newer `shellenv zsh`,
+# which one too old for it would turn into an error in every new terminal. fish's form works
+# before fish 3.4's $( ).
+# shellcheck disable=SC2016  # a literal $( ), for the user's shell to run
+csa_brew_shellenv_line() {
+  case "$1" in *[!A-Za-z0-9/._+-]*) return 0 ;; esac
+  case "${SHELL:-/bin/zsh}" in
+    */zsh|*/bash|*/sh|*/ksh|*/dash) printf 'eval "$(%s/bin/brew shellenv)"\n' "$1" ;;
+    */fish) printf '%s/bin/brew shellenv | source\n' "$1" ;;
+  esac
+}
+
+# Where Homebrew's line goes for prefix $1: a zsh startup file; "-" to say what to add instead
+# (another login shell, a prefix it won't write, a ZDOTDIR set in ~/.zshenv but not exported to
+# this run, a target that isn't a regular file or is a dangling link); or nothing when no line is
+# needed.
 csa_brew_shellenv_target() {
-  local prefix="$1" f
+  local prefix="$1" f target
   if csa_brew_on_default_path "$prefix/bin"; then return 0; fi
   while IFS= read -r f; do
     if csa_file_names_dir "$f" "$prefix/bin"; then return 0; fi
   done < <(csa_shell_startup_files)
-  case "${SHELL:-/bin/zsh}" in
-    */zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zprofile" ;;
-    *)     printf '%s\n' "-" ;;
-  esac
+  target="${ZDOTDIR:-$HOME}/.zprofile"
+  if [[ "${SHELL:-/bin/zsh}" != */zsh || -z "$(csa_brew_shellenv_line "$prefix")" ]] ||
+     { [[ -z "${ZDOTDIR-}" ]] && csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; } ||
+     [[ -L "$target" && ! -e "$target" ]] || [[ -e "$target" && ! -f "$target" ]]; then
+    printf '%s\n' "-"
+  else
+    printf '%s\n' "$target"
+  fi
 }
 
-# Homebrew's line for the login shell, its path quoted. The plain `brew shellenv`, which every
-# Homebrew accepts, not the installer's newer `shellenv zsh`, which one too old for it would turn
-# into an error in every new terminal. fish's form works before fish 3.4's $( ).
-# shellcheck disable=SC2016  # a literal $( ), for the user's shell to run
-csa_brew_shellenv_line() {
-  local brew_q
-  brew_q="$(printf '%q' "$1/bin/brew")"
-  case "${SHELL:-/bin/zsh}" in
-    */fish) printf '%s shellenv | source\n' "$brew_q" ;;
-    *)      printf 'eval "$(%s shellenv)"\n' "$brew_q" ;;
-  esac
-}
-
-# For the plan: what csa_persist_brew_shellenv will do. Before Homebrew is installed its prefix is
-# guessed as its installer picks it, from `uname -m` in this same shell (so under Rosetta,
-# Intel's); on Apple silicon the installer then adds /etc/paths.d/homebrew itself, as it does when
-# /etc/paths.d exists, so no line is planned. The run checks again after installing.
+# For the plan: what csa_persist_brew_shellenv will do, a "?" first when it depends on Homebrew's
+# installer. Before Homebrew is installed its prefix is guessed as that installer picks it, from
+# `uname -m` in this same shell (so under Rosetta, Intel's). On Apple silicon the installer adds
+# /etc/paths.d/homebrew itself when it has sudo, which can't be known before it runs; the run
+# checks again after installing.
 csa_brew_shellenv_plan_target() {
-  local prefix=""
+  local prefix="" maybe="" target
   if has_command brew; then
     prefix="$(brew --prefix 2>/dev/null)" || prefix=""
   elif [[ "$(uname -m)" == arm64 ]]; then
-    if [[ -d /etc/paths.d ]]; then return 0; fi
     prefix=/opt/homebrew
+    if [[ -d /etc/paths.d ]]; then maybe="?"; fi
   else
     prefix=/usr/local
   fi
-  if [[ -n "$prefix" ]]; then csa_brew_shellenv_target "$prefix"; fi
+  if [[ -z "$prefix" ]]; then return 0; fi
+  target="$(csa_brew_shellenv_target "$prefix")"
+  if [[ -n "$target" ]]; then printf '%s%s\n' "$maybe" "$target"; fi
 }
 
 # The target with $HOME shown as ~, for messages.
@@ -1269,8 +1292,6 @@ csa_tilde() {
   if [[ "$1" == "$HOME"/* ]]; then printf '~/%s\n' "${1#"$HOME"/}"; else printf '%s\n' "$1"; fi
 }
 
-# Writes through a link to a regular file, as a dotfile manager's link means; not into anything
-# else (a link to /dev/null), where the line would be lost and reported as written.
 csa_persist_brew_shellenv() {
   local prefix target line
   prefix="$(brew --prefix 2>/dev/null)" || prefix=""
@@ -1279,11 +1300,11 @@ csa_persist_brew_shellenv() {
   if [[ -z "$target" ]]; then return 0; fi
   line="$(csa_brew_shellenv_line "$prefix")"
   if [[ "$target" == - ]]; then
-    warn "Homebrew isn't on PATH in new terminals. Add this line to your shell's startup file: $line"
-    return 0
-  fi
-  if [[ -e "$target" && ! -f "$target" ]]; then
-    warn "$(csa_tilde "$target") isn't a regular file, so it was left alone. Add this line to your zsh startup file: $line"
+    if [[ -n "$line" ]]; then
+      warn "Homebrew isn't on PATH in new terminals. Add this line to your shell's startup file: $line"
+    else
+      warn "Homebrew isn't on PATH in new terminals. Add $prefix/bin to PATH in your shell's startup file."
+    fi
     return 0
   fi
   info "Adding Homebrew to PATH in $(csa_tilde "$target"), for new terminals"
