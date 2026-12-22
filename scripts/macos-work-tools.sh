@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T04:06Z"
+SCRIPT_VERSION="2026-12-22T04:14Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -739,7 +739,7 @@ install_node() {
   # Removing Homebrew's node with --ignore-dependencies broke the formulae that need it, and the
   # next `brew upgrade` put it back as their dependency anyway; force-linking node@24 took a
   # working Node's place (#228). Windows keeps a Node that meets the floor the same way.
-  local action outdated
+  local action outdated linked
   action="$(node_action)" || action=""
   case "$action" in
     keep)
@@ -755,9 +755,17 @@ install_node() {
           hash -r
           # An upgrade that drops node@24's link leaves no node at all (#81), or one further down
           # PATH; put it back unless what's left meets the floor and has its npm, which the npm
-          # tools need (#235).
-          { node_meets_floor && has_command npm; } || brew link --overwrite --force node@24 >/dev/null 2>&1 \
-            || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+          # tools need (#235). Never over a node in Homebrew's bin that isn't one of its links, such
+          # as an Intel Mac's .pkg Node in /usr/local/bin: --overwrite would replace it (#228).
+          linked="$(brew --prefix 2>/dev/null)/bin/node" || linked=""
+          if node_meets_floor && has_command npm; then
+            :
+          elif [[ -e "$linked" && "$(readlink "$linked" 2>/dev/null)" != *Cellar/* ]]; then
+            warn "node@24's upgrade left no npm on PATH, and linking it would replace $linked, which isn't Homebrew's; it is left as it is. To use node@24 instead, run: brew link --overwrite --force node@24"
+          else
+            brew link --overwrite --force node@24 >/dev/null 2>&1 \
+              || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+          fi
         fi
       fi
       info "Node.js already installed: $(get_version node --version); kept"

@@ -237,13 +237,20 @@ Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
     }
 
     It '<Script>: asks it once, opens each npm tool row with its missing and unsure, and says what unsure does' -ForEach @(
-        @{ Script = 'windows-ai-tools.ps1'; Rows = 2; Migrations = 1 }, @{ Script = 'windows-work-tools.ps1'; Rows = 1; Migrations = 0 }
+        @{ Script = 'windows-ai-tools.ps1'; Rows = 2; Migrations = 1; Tools = @('Codex CLI', 'Gemini CLI') }
+        @{ Script = 'windows-work-tools.ps1'; Rows = 1; Migrations = 0; Tools = @('Wrangler') }
     ) {
         $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
         [regex]::Matches($text, '(?m)^\s*\$npmForecast = Get-NpmForecast\r?$').Count | Should -Be 1
         $chain = '(?m)^\s*if \(\$npmForecast -eq ''missing''\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found[^\r\n]*\r?\n' +
                  '\s*\} elseif \(\$npmForecast -eq ''unsure''\) \{'
         [regex]::Matches($text, $chain).Count | Should -Be $Rows
+        # Each npm-not-found row names its own tool, once.
+        foreach ($words in @('skip: npm not found', 'npm not found: install via npm if updating Node.js restores it')) {
+            $named = @([regex]::Matches($text, 'Write-Host "  ([A-Z][\w ]*?) \.+ ' + [regex]::Escape($words)) |
+                ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+            ($named -join ', ') | Should -Be ($Tools -join ', ') -Because "each row saying '$words' names its own tool"
+        }
         [regex]::Matches($text, [regex]::Escape('npm not found: install via npm if updating Node.js restores it')).Count |
             Should -Be $Rows
         # ... and the migration's words only under the flag the Codex migrate row reads.

@@ -184,6 +184,12 @@ def main() -> int:
                            r'skip: npm not found[^\n]*\n\s*elif \[\[ "\$forecast" == unsure \]\]; then\n', text, re.M)
         check(len(first) == rows, f"{script.name}'s plan opens each of its {rows} npm tool row(s) with the "
                                   f"forecast's missing and unsure (found {len(first)})")
+        # Each npm-not-found row names its own tool, once.
+        tools_named = ["Codex CLI", "Gemini CLI"] if script is AI else ['"$label"']
+        for words in ("skip: npm not found", "npm not found: install via npm if updating Node.js restores it"):
+            named = sorted(re.findall(r'(?:echo "  ([A-Z][\w ]*?) \.+ |plan_line ("\$label") ")' + re.escape(words), text))
+            named = sorted(a or b for a, b in named)
+            check(named == tools_named, f"{script.name}'s rows saying {words[:28]!r}... name {tools_named} (found {named})")
         # "unsure" says what it will do for each tool, and discloses a migration's uninstall.
         n = text.count("npm not found: install via npm if updating Node.js restores it")
         check(n == rows, f"{script.name}'s plan says 'install via npm if updating Node.js restores it' "
@@ -206,7 +212,8 @@ def main() -> int:
     # node@24 likewise (Homebrew answers "Already linked" before it reads --overwrite). $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
     # NAME is in $OUTDATED, as Homebrew does. Linking or upgrading the unversioned node gives
     # $BREW_NODE_AFTER; linking or upgrading node@24 gives v24.9.0, and its upgrade drops the link
-    # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too.
+    # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too, and set to "keg", the
+    # upgrade instead removes the old keg's directory, $LATER, which was on PATH.
     brew = """#!/bin/sh
 echo "brew $*" >> "$LOG"
 put() { mkdir -p "$PREFIX/Cellar/n/$1/bin"; for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/Cellar/n/$1/bin/$t"; chmod 755 "$PREFIX/Cellar/n/$1/bin/$t"; ln -sf "../Cellar/n/$1/bin/$t" "$PREFIX/bin/$t"; done; }
@@ -219,7 +226,7 @@ case "$*" in
   "link node") [ -L "$PREFIX/bin/node" ] || has node:recorded || put "$BREW_NODE_AFTER";;   # a keg linked, or recorded as linked, is left as it is
   "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
   "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/n/v24.*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
-  "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
+  "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ "$UPGRADE_DROPS_LINK" = keg ]; then rm -f "$LATER/node" "$LATER/npm"; elif [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
 esac
 exit 0
 """
@@ -283,6 +290,11 @@ exit 0
          "node@24", "node@24", "later:v22.3.0", "v24.1.0", "", "1", False,
          "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall", "brew install"],
          "kept", "v24.9.0"),
+        # An Intel Mac's .pkg Node sits in Homebrew's own bin; npm came from the old keg on PATH.
+        ("an Intel Mac's .pkg Node 22 in Homebrew's bin, npm only from an outdated node@24 keg the upgrade removes",
+         "node@24", "node@24", "later:v24.1.0", "nonpm:pkg:v22.3.0", "", "keg", True,
+         "kept", ["brew upgrade node@24"], ["brew link", "uninstall", "brew install"],
+         "WARN node@24's upgrade left no npm on PATH", "v22.3.0"),
         # Homebrew still records the keg as linked, so `brew link` does nothing for it (node:recorded).
         ("Homebrew's node recorded as linked, its node and npm links gone", "node node:recorded", "", None, None, "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
@@ -331,7 +343,7 @@ exit 0
             log.write_text("", encoding="utf-8")
             state.write_text(has + "\n", encoding="utf-8")
             env = (f"export LOG='{log}' HAS='{state}' OUTDATED='{outdated}' PREFIX='{prefix}' "
-                   f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}'\n")
+                   f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}' LATER='{later_dir}'\n")
             # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
             # NPMPLAN is the plan's forecast (#235), NPMAFTER what install_node left.
             out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\n"
@@ -363,10 +375,10 @@ exit 0
             check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
                   + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))
             # The plan's npm forecast matches what the run leaves; "unsure" may meet either. Not when a
-            # link fails: no plan can foresee that, and the run warns about it.
+            # link fails, or an upgrade takes npm away: no plan can foresee those, and the run warns.
             forecast = next((l[8:] for l in out.splitlines() if l.startswith("NPMPLAN ")), "?")
             result = next((l[9:] for l in out.splitlines() if l.startswith("NPMAFTER ")), "?")
-            if drops != "nolink":
+            if drops not in ("nolink", "keg"):
                 check(forecast == result or (forecast == "unsure" and result in ("there", "missing")),
                       f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
                 forecasts.append(forecast)
