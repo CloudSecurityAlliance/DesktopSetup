@@ -717,7 +717,12 @@ def world():
     with tempfile.TemporaryDirectory(prefix="csa-reg-test-") as t:
         # realpath: on macOS the temp dir is under /var, a link to /private/var, and a link in
         # the fixture HOME's own path would make every ~-path comparison below meaningless.
-        yield World(os.path.realpath(t))
+        try:
+            yield World(os.path.realpath(t))
+        except BaseException:  # what a failing case started goes before its folder does (#202)
+            end_sessions(descendants=True)
+            raise
+        held_sweep()  # and what its runs left, before the folder goes
 
 
 def snapshot(*roots):
@@ -4949,24 +4954,46 @@ class Rig(object):
         # SIGINT back to its default: a suite run as a `&` job or under nohup inherits it ignored,
         # bash cannot undo an ignore it starts with, and a case's Ctrl-C would never land (final
         # review of fc9614d).
-        return subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
-                                cwd=str(self.root), text=True, start_new_session=True,
-                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        # The time limit and SIGTERM wait until the session is recorded, or what the shell starts at
+        # once could be missed by every sweep (#202). The shell gets this process's mask as it was.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM, signal.SIGTERM})
+
+        def child():
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        try:
+            p = subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
+                                 cwd=str(self.root), text=True, start_new_session=True, preexec_fn=child)
+            RIG_SESSIONS.add(p.pid)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        return p
 
     def run(self, script, body, stdin="", env=None, timeout=60, path_first=(), **kw):
         p = self.start(script, body, env=env, path_first=path_first, **kw)
         try:
             out, err = p.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
+            stop_session(p)
             raise Failed(f"{script}: the shell run did not finish within {timeout}s")
+        except BaseException:  # Ctrl-C, or the case's own time limit: the run goes with it (#202)
+            stop_session(p)
+            raise
         return p.returncode, out, err
 
 
+@contextlib.contextmanager
 def rig_dir():
-    return tempfile.TemporaryDirectory(prefix="csa-reg-wiring-")
+    """A case's temporary folder. What its runs left is stopped before the folder is removed, since
+    it could be writing there; when the case is failing, so is everything else it started (#202)."""
+    with tempfile.TemporaryDirectory(prefix="csa-reg-wiring-") as t:
+        try:
+            yield t
+        except BaseException:
+            end_sessions(descendants=True)
+            raise
+        held_sweep()
 
 
 def line_index(lines, text, what):
@@ -6170,8 +6197,132 @@ class CaseTimeout(BaseException):
     the code under test can swallow it."""
 
 
+def on_term(signum, frame):
+    """A runner told to stop unwinds like a case that failed, so each folder's and each case's
+    cleanup runs on the way out (#202)."""
+    raise SystemExit(128 + signum)
+
+
+def held_sweep(descendants=False):
+    """A sweep a stop signal waits for (#202): one cut short would leave a writer that can recreate
+    a folder after it is removed."""
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        end_sessions(descendants=descendants)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+def sweep_after_case(passed):
+    """The last sweep of a case; a case that failed may have left its own descendants, so those go too."""
+    held_sweep(descendants=not passed)
+
+
 def on_case_alarm(signum, frame):
-    raise CaseTimeout()
+    # Before the case unwinds: its temporary folder can't be removed while something writes to it (#202).
+    try:
+        stop_descendants()
+    finally:
+        raise CaseTimeout()
+
+
+# The session of every shell a Rig started in the case now running. A process that leaves its group,
+# or is orphaned when the shell exits, still belongs to the shell's session, so this is how it is found
+# (#202). When the case ends, whatever is left in them is stopped and they are forgotten. Not found:
+# a process the case starts itself, outside any Rig, once it is orphaned; for one, when a stop signal
+# makes subprocess.run kill the shell it waits on, whatever that shell had started is orphaned. And a
+# stop signal sent to the runner while a case tests the tool's own stop handling in this process
+# (apply_stopped) is that case's signal: the runner stops without unwinding.
+RIG_SESSIONS = set()
+
+
+def end_sessions(descendants=False):
+    """Whatever is still running in the Rig shells' sessions, a finished run's background process
+    included, is stopped, and the sessions are forgotten, so that a later process given one of their
+    numbers can't be taken for one of them. With descendants, everything this process started too:
+    for a case that failed, which may have left its own. (Accepted: a session's number reused by
+    another process within one case. macOS gives them out in order, so that takes tens of thousands
+    of new processes in a case's few seconds.)"""
+    if RIG_SESSIONS or descendants:
+        stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=descendants)
+        RIG_SESSIONS.clear()  # only once they are stopped: a sweep cut short leaves them to the next
+
+
+def session_of(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:  # gone, or not ours to ask about
+        return None
+
+
+def stop_session(p):
+    """Everything in this Rig shell's session, then its output."""
+    stop_all(lambda pids: {pid for pid in pids if session_of(pid) == p.pid})
+    try:
+        p.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for pipe in (p.stdin, p.stdout, p.stderr):
+            if pipe:
+                pipe.close()
+        p.wait(timeout=5)
+
+
+def stop_descendants():
+    """Every process this one started, what those started, and everything in a Rig shell's session,
+    whatever group it is in and whoever its parent is now."""
+    stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=True)
+
+
+def stop_all(pick, descendants=False):
+    """Hold each process still first, so that none can start another between the look and the kill;
+    then kill them all, whatever happened in between, and wait until they are gone."""
+    held = set()
+    deadline = time.monotonic() + 10
+    try:
+        while time.monotonic() < deadline:
+            ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
+            try:
+                out, _ = ps.communicate(timeout=5)
+            finally:
+                if ps.poll() is None:
+                    ps.kill()
+                    ps.wait()
+            rows = [ln.split() for ln in out.splitlines()]
+            alive = {int(pid): int(parent) for pid, parent, stat in rows if not stat.startswith("Z") and int(pid) != ps.pid}
+            found = pick(alive)
+            if descendants:
+                mine = {os.getpid()}
+                while True:
+                    more = {pid for pid, parent in alive.items() if parent in mine} - mine
+                    if not more:
+                        break
+                    mine |= more
+                found |= mine
+            new = found - held - {os.getpid()}
+            if not new:
+                break
+            for pid in new:
+                held.add(pid)  # first, so that an interrupt here still kills it below
+                if not send(pid, signal.SIGSTOP):
+                    held.discard(pid)  # gone already: by the kill its number could be another's
+    finally:
+        for pid in held:
+            send(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while held and time.monotonic() < deadline:  # until each is gone, or dead and waiting to be collected
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,stat="], capture_output=True, text=True, timeout=5).stdout
+        if not any(int(pid) in held and not stat.startswith("Z") for pid, stat in map(str.split, out.splitlines())):
+            break
+        time.sleep(0.05)
+
+
+def send(pid, sig):
+    """Whether the signal reached it. A stopped process can't end, so its number stays its own."""
+    try:
+        os.kill(pid, sig)
+        return True
+    except OSError:  # it ended by itself
+        return False
 
 
 def run_cases(only=None):
@@ -6187,6 +6338,7 @@ def run_cases(only=None):
     # SIGALRM ends a case that overruns, even one blocked in a wait or a read: a handler that
     # raises is not retried past (PEP 475). Nothing under test uses SIGALRM.
     previous = signal.signal(signal.SIGALRM, on_case_alarm)
+    previous_term = signal.signal(signal.SIGTERM, on_term)
     try:
         for c in selected:
             # Its name first, on stderr and flushed, so a hang shows where it is even in a log
@@ -6194,12 +6346,14 @@ def run_cases(only=None):
             sys.stderr.write(f"  ...   {c.__name__}\n")
             sys.stderr.flush()
             started = time.monotonic()
+            passed = False
             try:
                 signal.alarm(CASE_TIMEOUT)
                 try:
                     c()
                 finally:
                     signal.alarm(0)
+                passed = True
                 print(f"  ok    {c.__name__}  ({time.monotonic() - started:.1f}s)")
             except CaseTimeout:
                 failed.append(c.__name__)
@@ -6216,8 +6370,11 @@ def run_cases(only=None):
                 failed.append(c.__name__)
                 print(f"  FAIL  {c.__name__}: unexpected error")
                 print("        " + traceback.format_exc().replace("\n", "\n        "))
+            finally:
+                sweep_after_case(passed)
     finally:
         signal.signal(signal.SIGALRM, previous)
+        signal.signal(signal.SIGTERM, previous_term)
     print()
     if failed:
         print(f"FAILED: {len(failed)} of {len(selected)} case(s): {', '.join(failed)}")
@@ -6257,6 +6414,7 @@ def self_test():
             print(f"  ok    {what}: caught by {name}\n          {why[:150]}")
     ok = wiring_self_test() and ok
     ok = case_timeout_self_test() and ok
+    ok = leftovers_self_test() and ok
     print()
     print("self-test " + ("passed" if ok else "FAILED"))
     return 0 if ok else 1
@@ -6279,6 +6437,245 @@ def case_timeout_self_test():
         return True
     print(f"  FAIL  the per-case bound: exit {r.returncode}, named {named}, said {said}, "
           f"{took:.1f}s\n{r.stdout[-400:]}")
+    return False
+
+
+# Writers that never end by themselves, each rewriting a folder (making it again if it is gone) and
+# recording its process id and group outside it.
+STARTED = {"all": ["child", "orphan", "own-group", "shell"], "no-orphan": ["child", "own-group", "shell"],
+           "left": ["child", "orphan", "own-group"], "solo": ["shell"]}
+
+WRITERS = """
+set +e; trap '' PIPE
+w() { /bin/sh -c 'echo $PPID' > "$SEEN/$1"; /bin/ps -o pgid= -p "$(cat "$SEEN/$1")" >> "$SEEN/$1"
+      while :; do mkdir -p "$BUSY"; date > "$BUSY/$1.$RANDOM"; sleep 0.01; done 2>/dev/null; }
+{starts}
+"""
+
+# Which writers start: a child, a child in its own group, one orphaned in its own group, and the shell
+# itself; or, for a run that ends, the first three with every stream let go, so the shell can exit.
+# Each is redirected by itself: redirecting a { } group makes bash keep copies of the streams above
+# descriptor 10, which what starts inside it inherits.
+QUIET = "</dev/null >/dev/null 2>&1"
+STARTS = {
+    "all": "w child & set -m; w own-group & set +m; (set -m; w orphan &); w shell",
+    "no-orphan": "w child & set -m; w own-group & set +m; w shell",
+    "left": f"w child {QUIET} & set -m; w own-group {QUIET} & set +m; (set -m; w orphan {QUIET} &)",
+    "solo": "w shell",
+}
+
+# One case that starts the writers, in a runner of its own: through a Rig run that is stopped (by its
+# own time limit or the case's), through one that finishes and leaves them behind, or straight from
+# the case, where only the case's time limit can stop them.
+STUCK_CASE = """
+import os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import test_mcp_registrations as m
+seen, how, limit, writers = sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+
+def stuck():
+    with m.rig_dir() as t:
+        if how == "rig":
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
+        elif how == "left":  # the case passes, and what the run left writes into the case's folder
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
+            deadline = time.monotonic() + 10  # until each has written down who it is
+            while time.monotonic() < deadline and sum(
+                    len(open(os.path.join(seen, n)).read().split()) == 2 for n in os.listdir(seen)) < 3:
+                time.sleep(0.05)
+        elif how == "child":  # one the case started itself, then a Rig run that is stopped
+            subprocess.Popen(["/bin/bash", "-c", writers.replace("w shell", "w direct")],
+                             env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
+        else:
+            subprocess.Popen(["/bin/bash", "-c", writers], env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
+                             start_new_session=True)
+            time.sleep(60)
+
+m.CASES[:] = [stuck]
+sys.exit(m.run_cases())
+"""
+
+# (what, how the writers start, which, Rig.run's limit, the case's limit, the run's exit, what it must say)
+STUCK_FIXTURES = [
+    ("the case's time limit, during a Rig run", "rig", "all", 600, 3, 1, "FAIL  stuck: did not finish within 3s"),
+    ("a Rig run's own time limit", "rig", "all", 2, 60, 1, "the shell run did not finish within 2s"),
+    ("the case's time limit, outside any Rig", "popen", "no-orphan", 0, 3, 1, "FAIL  stuck: did not finish within 3s"),
+    ("a Rig run that finished, leaving writers behind", "left", "left", 30, 60, 0, "ok    stuck"),
+    ("a Rig run's own time limit, with a process the case started", "child", "solo", 2, 60, 1,
+     "the shell run did not finish within 2s"),
+    ("the runner told to stop (SIGTERM), during a Rig run", "rig", "all", 600, 60, 143, ""),
+]
+
+
+def recorded(seen):
+    """Each writer's process id and group, as it wrote them down."""
+    ids = {p.name: [int(x) for x in p.read_text().split()] for p in seen.iterdir()}
+    return {name: v for name, v in ids.items() if len(v) == 2}
+
+
+def kill_recorded(seen):
+    """The writers still running, each killed: only a process still in the group it wrote down, not a
+    later one that got its number."""
+    killed = []
+    for name, (pid, group) in recorded(seen).items():
+        now = subprocess.run(["/bin/ps", "-o", "pgid=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10).stdout.split()
+        if now == [str(group)]:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(name)
+    return killed
+
+
+def leftovers_self_test():
+    """A stopped case takes everything it started and its temporary folder with it, and is reported as
+    stopped, not as a crash (#202). Each way of stopping one is tried on its own.
+
+    The cleanup comes in layers that overlap: Rig.run's own, the case alarm's, rig_dir()'s before the
+    folder goes, and the sweep when a case ends. Take one out and another may still clean up, so a
+    fixture can pass without it. Each was checked by taking it out together with the last two."""
+    return all([stuck_fixture(*f) for f in STUCK_FIXTURES] + [interrupted_sweep_keeps_sessions(),
+                                                               rig_shell_takes_signals(),
+                                                               last_sweep_finishes_first(),
+                                                               folder_sweep_finishes_first()])
+
+
+def folder_sweep_finishes_first():
+    """A SIGTERM while a folder's runs are swept on a normal exit stops the runner only once the
+    sweep is done, and the folder still goes: rig_dir() and world() alike."""
+    real, ok = globals()["end_sessions"], True
+    for name, folder in (("rig_dir", rig_dir), ("world", world)):
+        done, path, code = [], None, None
+
+        def sweep(descendants=False):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            done.append(descendants)
+        globals()["end_sessions"] = sweep
+        previous = signal.signal(signal.SIGTERM, on_term)
+        try:
+            with folder() as f:
+                path = str(getattr(f, "tmp", f))
+        except SystemExit as e:
+            code = e.code
+        finally:
+            globals()["end_sessions"] = real
+            signal.signal(signal.SIGTERM, previous)
+        good = done == [False] and code == 143 and path is not None and not os.path.exists(path)
+        ok &= good
+        print(f"  {'ok  ' if good else 'FAIL'}  a stop signal during {name}()'s sweep waits for it, "
+              f"and the folder goes (exit {code})")
+    return ok
+
+
+def last_sweep_finishes_first():
+    """A SIGTERM during a case's last sweep stops the runner only once the sweep is done: the
+    runner itself, with one case that fails on purpose."""
+    real_sweep, real_cases, done = globals()["end_sessions"], globals()["CASES"], []
+
+    def sweep(descendants=False):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+        done.append(descendants)
+
+    def a_case_that_fails():
+        raise Failed("on purpose")
+    globals()["end_sessions"], globals()["CASES"] = sweep, [a_case_that_fails]
+    code = None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_cases()
+    except SystemExit as e:
+        code = e.code
+    finally:
+        globals()["end_sessions"], globals()["CASES"] = real_sweep, real_cases
+    ok = done == [True] and code == 143
+    print(f"  {'ok  ' if ok else 'FAIL'}  a stop signal during the last sweep waits for it (exit {code})")
+    return ok
+
+
+def interrupted_sweep_keeps_sessions():
+    """A sweep cut short (SIGTERM, Ctrl-C) still knows the sessions, for the case's own sweep."""
+    saved, real = set(RIG_SESSIONS), globals()["stop_all"]
+    RIG_SESSIONS.clear()
+    RIG_SESSIONS.add(999999)  # beyond any process number in use: nothing real is touched
+
+    called = []
+
+    def cut_short(*args, **kw):
+        called.append(True)
+        raise KeyboardInterrupt
+    globals()["stop_all"] = cut_short
+    try:
+        end_sessions()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        globals()["stop_all"] = real
+    kept = called == [True] and RIG_SESSIONS == {999999}
+    RIG_SESSIONS.clear()
+    RIG_SESSIONS.update(saved)
+    print(f"  {'ok  ' if kept else 'FAIL'}  a sweep cut short keeps the sessions it hadn't stopped")
+    return kept
+
+
+def rig_shell_takes_signals():
+    """The signals blocked while a Rig starts are not blocked in its shell: SIGTERM still ends it."""
+    with rig_dir() as t:
+        code, out, _ = Rig(t).run(MAC_ENTRY[0], "echo started; kill -TERM $$; echo survived", timeout=20)
+    ok = "started" in out and "survived" not in out and code != 0
+    print(f"  {'ok  ' if ok else 'FAIL'}  a Rig's shell is not left blocking SIGTERM")
+    return ok
+
+
+def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text):
+    writers = WRITERS.replace("{starts}", STARTS[which])
+    with tempfile.TemporaryDirectory(prefix="csa-reg-stopped-") as t:
+        seen, tmp = Path(t) / "seen", Path(t) / "tmp"
+        seen.mkdir()
+        tmp.mkdir()
+        running = []
+        runner = subprocess.Popen([sys.executable, "-c", STUCK_CASE, str(Path(__file__).resolve().parent), str(seen),
+                                   how, str(rig_limit), writers],
+                                  env=dict(os.environ, CSA_TEST_CASE_TIMEOUT=str(case_limit), TMPDIR=str(tmp)),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            if exit_code == 143:  # once every writer is running, the runner is told to stop
+                deadline = time.monotonic() + 10
+                while len(recorded(seen)) < len(re.findall(r"\bw ([\w-]+)", STARTS[which])) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                runner.send_signal(signal.SIGTERM)
+            out, err = runner.communicate(timeout=20)
+        except subprocess.TimeoutExpired:  # what it left holds its output open: a failure, not a hang
+            running += kill_recorded(seen)
+            runner.kill()
+            out, err = runner.communicate(timeout=10)
+        finally:
+            running += kill_recorded(seen)
+            time.sleep(0.5 if running else 0)  # they write to the folder that is about to go
+            ids = recorded(seen)
+        folders = os.listdir(tmp)
+    started = sorted(ids)
+    r = subprocess.CompletedProcess(runner.args, runner.returncode, out, err)
+    groups = {name: group for name, (_pid, group) in ids.items()}
+    # What makes it a test: each started, as its own process, and some outside the shell's group.
+    # Written out, not read from STARTS: a start that lost a writer must not pass.
+    names = sorted(STARTED[which] + (["direct"] if how == "child" else []))
+    shaped = (names and started == names and len({pid for pid, _ in ids.values()}) == len(names)
+              and ("own-group" not in groups or groups["own-group"] != groups["child"])
+              and ("orphan" not in groups or groups["orphan"] != groups["child"])
+              and ("child" not in groups or "shell" not in groups or groups["shell"] == groups["child"])
+              and ("direct" not in groups or groups["direct"] != groups["shell"]))
+    said = said_text in r.stdout
+    if r.returncode == exit_code and said and shaped and not running and not folders:
+        print(f"  ok    {what}: no process and no folder left")
+        return True
+    print(f"  FAIL  {what}: exit {r.returncode}, said {said}, started {ids}, left {running} running and "
+          f"{len(folders)} folder(s)\n{r.stdout[-400:]}{r.stderr[-400:]}")
     return False
 
 

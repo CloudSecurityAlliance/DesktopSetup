@@ -640,17 +640,28 @@ Worth knowing individually:
   (`label:cask:app-bundle`) and `CSA_DEV_TOOLS` (`label:kind:package:probe`, kind
   `cask|formula|npm`); on Windows `$CoreApps` and `$DevWingetApps`. Nothing changes a list
   after its declaration. Every rendering (menu, plan, install, summary, next steps) is checked
-  one by one to be built from its list. The installers make no literal install calls, so a new
-  app cannot bypass the list. No listed value appears on any other code line, except the
-  `ALLOWED` lines, which each give a reason and are reported once stale. Matching is by whole
+  one by one to be built from its list. No literal call to an install function is made anywhere
+  in either script, except the exact lines in `ALLOWED_INSTALLS`: a call is literal when any of its
+  arguments is something other than a variable (PowerShell's in any letter case). No listed value appears on any
+  other code line, except the text of an `ALLOWED` entry. Every exception names its function,
+  gives a reason, covers nothing else on its line, and must be there exactly once
+  ([#198](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/198)). Matching is by whole
   token, so a trailing comment or "zoom in" is reported (its docstring says how to respond).
   Adding Office on Windows in #69 updated three of six copies. `--rev 1115b64` reports every
   copy, including the "install Office from your Microsoft 365 portal" line, and `--rev 36e76b4`
   reports the macOS copies #78 removed. **Windows' dev set is only partly a list.** Wrangler
   (npm) and `Show-Summary`'s version lines sit outside `$DevWingetApps` by #73's design. The two
   Windows `ALLOWED` lines are both `Show-Summary`'s: its VS Code winget Id and its AWS CLI line.
-  Nothing records Wrangler. It passes only because `Install-NpmPackage` is not a listed install
-  call, so deleting the Windows Wrangler install also passes.
+  Wrangler's install is an `ALLOWED_INSTALLS` line, so deleting it is reported. An install that
+  avoids those functions (`winget install` written out) is not seen. It reads line by line (a call
+  continued onto the next line is read whole, for list changes too; a comment never continues), so
+  a `<# #>` block comment is read as code, and a
+  message quoting an install call is reported. An argument counts as a variable only when nothing
+  but variables is in it, so `"$formula@16"` and `${package:-terraform}` are literal. **It reads
+  lines, not a grammar:** it knows the spellings this repository uses and the common ones near
+  them, and a new spelling of an install or a list change may need a new pattern and a self-test
+  case. **A change made through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
+  entries without naming the list on that line.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
   agreed to, across all six entry points. It imports `EQUIV` from `check-parity.py` so the two
   cannot disagree about what counts as a counterpart. `--rev <ref>` audits a historical commit;
