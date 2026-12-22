@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T01:24Z"
+SCRIPT_VERSION="2026-12-22T01:32Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -697,7 +697,7 @@ node_plan_text() {
       if has_command brew && brew list --formula node@24 >/dev/null 2>&1; then
         echo "upgrade and link node@24 (LTS)"
       else
-        echo "install node@24 (LTS) via Homebrew"
+        echo "install node@24 (LTS) via Homebrew and link it"
       fi
       ;;
   esac

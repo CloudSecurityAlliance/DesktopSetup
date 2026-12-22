@@ -168,7 +168,8 @@ def main() -> int:
     check(not re.search(r"\bbrew\s+(?:uninstall|remove|rm)\b", code), "install_node never uninstalls a formula")
     for script, plan_fn in ((AI, "preflight"), (WORK, "preflight")):
         rows = [l for l in extract(script, plan_fn).splitlines() if "Node.js" in l and not l.lstrip().startswith("#")]
-        check(len(rows) == 1 and "$(node_plan_text)" in rows[0], f"{script.name}'s plan prints node_plan_text")
+        check(len(rows) == 1 and re.search(r"(?<!\\)\$\(node_plan_text\)", rows[0]) is not None,
+              f"{script.name}'s plan prints node_plan_text")
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
@@ -231,7 +232,7 @@ exit 0
         ("an Intel Mac's .pkg Node 20 in /usr/local/bin, Homebrew's prefix", "", "", None, "pkg:v20.1.0", "", "", True,
          "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
         ("no Node at all", "", "", None, None, "", "", True,
-         "install node@24", ["brew install node@24", "brew link --overwrite --force node@24"], ["uninstall"],
+         "install node@24 (LTS) via Homebrew and link it", ["brew install node@24", "brew link --overwrite --force node@24"], ["uninstall"],
          "Installing Node.js LTS", "v24.9.0"),
         ("a non-Homebrew Node that meets the floor", "", "", "v24.1.0", None, "", "", True,
          "kept", [], ["link", "upgrade", "install"], "kept", "v24.1.0"),
