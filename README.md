@@ -134,7 +134,7 @@ default PATH. Homebrew's installer adds it (`/etc/paths.d/homebrew`) when it can
 Homebrew installed before that, or without administrator rights, is on PATH in a new terminal only
 if you added the line its installer printed. When nothing your login shell reads puts Homebrew on
 PATH, the installer adds Homebrew's line, `eval "$(/opt/homebrew/bin/brew shellenv)"`, to
-`~/.zprofile` (or `$ZDOTDIR/.zprofile`) and says so; a rerun adds nothing. With another login
+`~/.zprofile` (or `$ZDOTDIR/.zprofile`, when `~/.zshenv` sets it) and says so; a rerun adds nothing. With another login
 shell, or when it can't tell which file zsh reads, it tells you what to add instead. The
 work-tools installer does the same.
 

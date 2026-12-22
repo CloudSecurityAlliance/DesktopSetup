@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T20:54Z"
+SCRIPT_VERSION="2026-12-22T21:05Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1234,17 +1234,17 @@ csa_shell_startup_files() {
   esac
 }
 
-# Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space)
-# and outside an alias, which does nothing until it's used: $2 whole, with or without a trailing
-# slash, followed by the end of the line, a separator or a quote, so /opt/homebrew/bin in a PATH and
-# not in /opt/homebrew/bin/python3; or followed by /brew shellenv, Homebrew's own line. Regular files
+# Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space):
+# $2 whole, with or without a trailing slash, followed by the end of the line, a separator or a
+# quote, so /opt/homebrew/bin in a PATH and not in /opt/homebrew/bin/python3; or followed by
+# /brew shellenv, Homebrew's own line. In an alias or a function too: Homebrew on demand is the
+# user's own setup, and an always-on line would override it. Regular files
 # only: reading a FIFO would wait for a writer. Bytes, not characters (LC_ALL=C): macOS awk stops at
 # a byte that isn't UTF-8, and a scan that stopped would add the line again on every run. One awk,
 # not a pipe: under pipefail a grep -q that stops early can fail the pipe it matched in.
 csa_file_names_dir() {
   [[ -f "$1" ]] || return 1
   LC_ALL=C awk -v d="$2" -v q="'" '
-    /^[[:space:]]*alias[[:space:]]/ { next }
     { sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); s = $0
       while ((i = index(s, d)) > 0) {
         rest = substr(s, i + length(d)); c = substr(rest, 1, 1)
@@ -1272,17 +1272,24 @@ csa_brew_shellenv_line() {
 }
 
 # Where Homebrew's line goes for prefix $1: a zsh startup file; "-" to say what to add instead
-# (another login shell, a prefix it won't write, a ZDOTDIR set in ~/.zshenv but not exported to
-# this run, a target that isn't a regular file it can write, a dangling link, or in a directory it
+# (another login shell, a prefix it won't write, a ZDOTDIR this run and ~/.zshenv disagree on, a
+# target that isn't a regular file it can write, a dangling link, or in a directory it
 # can't write); or nothing when no line is needed.
 csa_brew_shellenv_target() {
   local prefix="$1" f target
   if csa_brew_on_default_path "$prefix/bin"; then return 0; fi
-  # zsh reads ~/.zshenv first. A ZDOTDIR it sets without exporting isn't in this run's environment,
-  # so which files zsh reads after it can't be known here, nor whether they set Homebrew up.
-  if [[ "${SHELL:-/bin/zsh}" == */zsh && -z "${ZDOTDIR-}" ]] && csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; then
-    printf '%s\n' "-"
-    return 0
+  # zsh reads ~/.zshenv first, then the rest from $ZDOTDIR when ~/.zshenv sets it. Which files a new
+  # terminal reads is certain here only when this run's ZDOTDIR and ~/.zshenv agree: both unset, or
+  # set by ~/.zshenv and exported. A ZDOTDIR ~/.zshenv sets without exporting it isn't in this run's
+  # environment; one set in ~/.zprofile is, though a new terminal reads ~/.zprofile before it.
+  if [[ "${SHELL:-/bin/zsh}" == */zsh ]]; then
+    local zdot_set=no zdot_named=no
+    if [[ -n "${ZDOTDIR-}" && "$ZDOTDIR" != "$HOME" ]]; then zdot_set=yes; fi
+    if csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; then zdot_named=yes; fi
+    if [[ "$zdot_set" != "$zdot_named" ]]; then
+      printf '%s\n' "-"
+      return 0
+    fi
   fi
   while IFS= read -r f; do
     if csa_file_names_dir "$f" "$prefix/bin"; then return 0; fi
