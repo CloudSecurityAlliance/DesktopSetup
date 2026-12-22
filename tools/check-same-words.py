@@ -119,7 +119,7 @@ def load_parity():
 PARITY = load_parity()
 PRINTS = {
     MAC: re.compile(r"(?:^|[;&|{]|\b(?:then|else|do|if|elif)\b|\))\s*!?\s*"
-                    r"(?:echo|info|success|warn|abort|printf|csa_todo_add|csa_internal_todo|confirm|read)\b"),
+                    r"(?:echo|info|success|warn|error|abort|printf|csa_todo_add|csa_internal_todo|confirm|read)\b"),
     WIN: re.compile(r"\b(?:Write-(?:Host|Info|Success|Warn|Err)|Add-CsaTodo|Add-CsaInternalTodo|Confirm-Step|Read-Host|Abort)\b"),
 }
 STRING = re.compile(r'"((?:[^"\\`]|\\.|`.)*)"|\'([^\']*)\'')
@@ -152,7 +152,7 @@ class Unreadable(Exception):
 
 
 def head(text: str, step: str, side: str) -> re.Match[str] | None:
-    pattern = (rf"^{re.escape(step)}\(\)\s*\{{(.*)$" if side == MAC else rf"^function {re.escape(step)}\s*\{{(.*)$")
+    pattern = (rf"^{re.escape(step)}\(\)\s*\{{(.*)$" if side == MAC else rf"^function {re.escape(step)}\s*(?:\(\s*\))?\s*\{{(.*)$")
     return re.search(pattern, text, re.M | (0 if side == MAC else re.I))
 
 
@@ -235,11 +235,22 @@ def shown(lines: list[str], side: str) -> list[tuple[str, re.Match[str] | None]]
             ends = word.group(1)
             continue
         line = without_calls(line)              # a print inside $( ... ) is not this step's
-        said = PRINTS[side].search(line)
-        if said and TO_FILE[side].search(STRING.sub('""', line[said.start():])):
-            continue                            # the print itself goes to a file, not to the user
-        out.append((line, said))
+        for command in commands(line):
+            said = PRINTS[side].search(command)
+            if said and TO_FILE[side].search(STRING.sub('""', command[said.start():])):
+                continue                        # the print itself goes to a file, not to the user
+            out.append((command, said))
     return out
+
+
+def commands(line: str) -> list[str]:
+    """The commands on a line, split at ;, && and || outside quoted strings."""
+    masked = STRING.sub(lambda m: "x" * len(m.group(0)), line)
+    out, start = [], 0
+    for m in re.finditer(r";|&&|\|\|", masked):
+        out.append(line[start:m.start()])
+        start = m.end()
+    return out + [line[start:]]
 
 
 def phrases(lines: list[str], side: str) -> list[str]:
@@ -249,8 +260,10 @@ def phrases(lines: list[str], side: str) -> list[str]:
             continue
         printed = line[said.start():]
         if side == WIN:                         # -ForegroundColor "Cyan" sets how it looks, not what it says
-            printed = re.sub(r"""("(?:[^"`]|`.)*"|'[^']*')|\s-[A-Za-z]\w*\s+(?:"[^"]*"|'[^']*'|\S+)""",
+            printed = re.sub(r"""("(?:[^"`]|`.)*"|'[^']*')|\s-(?:ForegroundColor|BackgroundColor|Separator)\s+(?:"[^"]*"|'[^']*'|\S+)""",
                              lambda m: m.group(1) or " ", printed)
+        if side == MAC:
+            printed = re.sub(r"\$\{\w+:?[-=]([^}$]*)\}", r" \1 ", printed)
         for double, single in STRING.findall(printed):
             for part in VARIABLE.split((double or single).replace('\\"', '"').replace('`"', '"')):
                 for piece in BREAK.split(part):
@@ -368,6 +381,20 @@ def self_test() -> int:
          [(win_ai, real[win_ai][gemini:], '\nfunction Install-Gemini {\n    Write-Warn "Install failed"\n')])
     case("an internal setup's to-do says the same on both", "discard the debug log",
          [(ai, "if it stops again, send the debug log", "if it stops again, discard the debug log")])
+    case("an internal setup's to-do says the same on both (Windows)", "discard the debug log",
+         [(win_ai, "if it stops again, send the debug log", "if it stops again, discard the debug log")])
+    case("a default printed when a value is empty is said", 'says "no account needed"',
+         [(ai, "${add_err:-<no stderr output>}", "${add_err:-<no account needed>}")])
+    case("the error helper prints", 'says "restart the terminal"',
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    error "Restart the terminal"\n')])
+    case("a message given by -Object is said", 'says "run the installer again"',
+         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Updating Gemini CLI"\n        Write-Host -Object "Run the installer again"\n')])
+    case("a PowerShell function written Name() is compared", 'says "updating gemini cli"',
+         [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini() {\n"),
+          (win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Removing Gemini CLI"\n')])
+    case("a later command's redirect doesn't hide an earlier print", 'says "restart the terminal"',
+         [(ai, '    info "Updating Gemini CLI"\n',
+           '    info "Updating Gemini CLI"\n    warn "Restart the terminal"; printf \'%s\' "$status" > "$log"\n')])
     case("a step that prints nothing on one side is compared", "install_gemini says",
          [(win_ai, gemini_body, "\nfunction Install-Gemini {\n}\n")])
     case("a comment after a print call is not printed", None,
@@ -409,7 +436,8 @@ def self_test() -> int:
          [(ai, "\ninstall_gemini() {\n", '\ninstall_gemini() {\n  warn "Installation" \\\n    "requires a restart"\n')])
     case("a step added to both scripts is compared at once", 'says "installing the fax"',
          [(ai, "\nmain() {\n", '\ninstall_fax() {\n  info "Installing the fax"\n}\n\nmain() {\n  install_fax\n'),
-          (win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Fax {\n    Write-Info "Installing a fax"\n}\n\nfunction Install-Gemini {\n')],
+          (win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Fax {\n    Write-Info "Installing a fax"\n}\n\nfunction Install-Gemini {\n'),
+          (win_ai, "    Check-RunningTools\n    Show-Preflight\n", "    Install-Fax\n    Check-RunningTools\n    Show-Preflight\n")],
          equiv={"install_fax": "Install-Fax"})
     case("one word changed", "one feature at a clock", [(win_ai, "one feature at a time", "one feature at a clock")])
     case("a warning in a step that said the same", "gemini went missing",
@@ -427,6 +455,9 @@ def self_test() -> int:
          different={**DIFFERENT, "install_fax": "x"})
     case("a ONE_SIDED phrase that is gone", '"fax" matches no difference',
          one_sided={**ONE_SIDED, (ai, "install_gemini", MAC): {"fax": "x"}})
+    summary = (ai, "summary", MAC)
+    case("a stale phrase beside live ones is reported", '"retired instruction" matches no difference',
+         one_sided={**ONE_SIDED, summary: {**ONE_SIDED[summary], "retired instruction": "x"}})
     print(f"self-test {'FAILED' if missed else 'passed'}")
     return 1 if missed else 0
 
