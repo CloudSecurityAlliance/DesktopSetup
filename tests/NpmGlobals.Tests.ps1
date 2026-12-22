@@ -90,7 +90,9 @@ AfterAll {
 Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-ai-tools.ps1"
-        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Install-Codex', 'Install-Gemini'))) {
+        # Add-CsaTodo by name: before #232 neither installer called it, and a Mock of a function
+        # that isn't loaded fails before the old code could fail the assertions itself.
+        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Install-Codex', 'Install-Gemini', 'Add-CsaTodo'))) {
             . ([scriptblock]::Create($text))
         }
     }

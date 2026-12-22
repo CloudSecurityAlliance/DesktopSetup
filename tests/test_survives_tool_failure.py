@@ -275,7 +275,9 @@ def main() -> int:
 
     # ---- the summary's npm row says "not found" instead of being blank (#232) ----
     # The summary's own `if has_command node; then ... fi` block, taken from each script and run
-    # with a stub node and, in the second run, a stub npm. `head` is linked in for get_version.
+    # with a stub node and, in the second run, a stub npm. get_version pipes through `head`, so a
+    # stub stands in for it: no host directory goes on PATH, and none has to be found (a host
+    # lookup by a POSIX path list fails under Windows' Python, whose separator is ";").
     row = re.compile(r'^  if has_command node; then\n    echo "  Node\.js \.+ [^\n]*\n'
                      r'    echo "  npm \.+ [^\n]*\n  fi\n', re.M)
     for script in ("macos-ai-tools.sh", "macos-work-tools.sh"):
@@ -291,13 +293,12 @@ def main() -> int:
                 b = tmp / "bin"
                 b.mkdir()
                 (b / "node").write_text("#!/bin/sh\necho v26.0.0\n", encoding="utf-8")
+                (b / "head").write_text('#!/bin/sh\nIFS= read -r line && printf "%s\\n" "$line"\n',
+                                        encoding="utf-8")
                 if with_npm:
                     (b / "npm").write_text("#!/bin/sh\necho 11.0.0\n", encoding="utf-8")
                 for f in b.iterdir():
                     f.chmod(0o755)
-                head = shutil.which("head", path="/usr/bin:/bin")
-                if head:
-                    (b / "head").symlink_to(head)
                 harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
                            + extract(source, "has_command") + "\n"
                            + extract(source, "get_version") + "\n" + blocks[0] + "echo SURVIVED\n")
