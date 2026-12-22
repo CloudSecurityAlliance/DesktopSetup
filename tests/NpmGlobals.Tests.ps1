@@ -249,7 +249,7 @@ Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
         # ... and the migration's words only under the flag the Codex migrate row reads.
         $words = [regex]::Escape('npm not found: migrate from winget -> npm if updating Node.js restores it')
         [regex]::Matches($text, $words).Count | Should -Be $Migrations
-        [regex]::Matches($text, '(?m)^\s*if \(\$script:codexMigration\) \{\r?\n\s*Write-Host "[^"\r\n]*' + $words).Count |
+        [regex]::Matches($text, '(?m)^\s*if \(\$script:codexMigration\) \{\r?\n\s*Write-Host "  Codex CLI \.+ ' + $words).Count |
             Should -Be $Migrations
     }
 }

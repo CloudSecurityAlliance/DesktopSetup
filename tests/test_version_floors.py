@@ -336,7 +336,12 @@ exit 0
             # NPMPLAN is the plan's forecast (#235), NPMAFTER what install_node left.
             out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\n"
                            "echo \"NPMPLAN $(npm_forecast)\"\n"
+                           # Preflight runs `npm list -g` in this shell, so bash has cached npm's path
+                           # (its node calls run in subshells, which cache nothing here).
+                           "npm --version >/dev/null 2>&1 || true\n"
                            "echo RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
+                           # What is really there afterwards, not what bash remembers.
+                           "hash -r\n"
                            "echo \"AFTER $(node --version 2>/dev/null || echo none)\"\n"
                            "echo \"NPMAFTER $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"",
                            path=f"{first_dir}:{prefix / 'bin'}:{later_dir}:{bin_dir}")

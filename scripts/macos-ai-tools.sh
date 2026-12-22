@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:58Z"
+SCRIPT_VERSION="2026-12-22T04:06Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1304,6 +1304,9 @@ install_node() {
           info "Upgrading Node.js (node@24)"
           # An out-of-date Node is not a reason to stop the whole installer.
           brew upgrade node@24 || warn "Could not upgrade Node.js; continuing with the installed version"
+          # The upgrade may have moved node and npm: forget the paths bash cached for them (preflight
+          # ran npm), or `command -v` reports one that is gone.
+          hash -r
           # An upgrade that drops node@24's link leaves no node at all (#81), or one further down
           # PATH; put it back unless what's left meets the floor and has its npm, which the npm
           # tools need (#235).
