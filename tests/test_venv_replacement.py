@@ -1491,7 +1491,7 @@ def update_pip_cases(root: pathlib.Path) -> None:
     w.link(VERSIONED)
     w.active_python(w.versioned(), OUTDATED)
     pre = ('ensure_brew_in_path() { :; }\nSNAPSHOT_FILE=/dev/null\ncsa_registrations_preview() { :; }\n'
-           "csa_tool_repairs() { echo 'csa-zendesk: it is Python 3.10'; }\n"
+           "csa_history_preview() { :; }\ncsa_tool_repairs() { echo 'csa-zendesk: it is Python 3.10'; }\n"
            + assignment("CSA_INTERNAL_SETUPS", UPD) + "\n"
            + extract("preflight", UPD))
     out, err, rc = w.run("preflight", script="update", override=pre,

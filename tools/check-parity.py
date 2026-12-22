@@ -83,6 +83,7 @@ EQUIV = {
     "install_codex": "Install-Codex",
     "install_gemini": "Install-Gemini",
     "setup_claude_env": "Setup-ClaudeEnv",
+    "setup_history_retention": "Setup-HistoryRetention",
     "install_core": "Install-Core",
     "install_dev": "Install-Dev",
     "setup_plugin_marketplaces": "Setup-PluginMarketplaces",

@@ -102,6 +102,7 @@ PLAN_LABEL: dict[str, str | dict[str, str]] = {
     "install_codex": "Codex CLI",
     "install_gemini": "Gemini CLI",
     "setup_claude_env": "CLAUDE_CODE_NO_FLICKER",
+    "setup_history_retention": "Conversation history",
     "setup_plugin_marketplaces": "Plugin marketplaces",
     "setup_csa_mcp_server": "CSA MCP server",
     "setup_csa_internal_tools": "Internal MCP servers",

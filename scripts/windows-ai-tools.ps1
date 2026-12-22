@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:03Z"
+$ScriptVersion = "2026-12-21T23:43Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1191,6 +1191,9 @@ function Show-Preflight {
     } else {
         Write-Host "  CLAUDE_CODE_NO_FLICKER  set (enables flicker-free terminal renderer)"
     }
+
+    Write-Host "  Conversation history  kept for at least 90 days: set where nothing is set; a shorter period of your own is only raised if you say yes"
+    Show-CsaHistoryPreview
 
     # Plugin marketplaces
     Write-Host "  Plugin marketplaces  probe $($CSA_MARKETPLACES.Count) CSA repos, add any your GitHub account can access"
@@ -2869,6 +2872,96 @@ function Show-Summary {
 
 # ── Main ────────────────────────────────────────────────────────────
 
+# -- Conversation history (#203) --------------------------------------
+# Claude Code and Gemini CLI delete old conversations after 30 days unless told otherwise.
+# csa-history-retention.py, the same file on macOS and Windows, sets 90 days where nothing is set
+# and reports what every client keeps. Someone's own shorter period is only raised if they say so.
+
+# Runs the tool and returns one object per line it printed, or $null when it can't be run.
+function Invoke-CsaHistoryTool {
+    param([string[]]$ToolArgs)
+    # uv and the tool both write UTF-8, and PowerShell would read it in the console's code page (cp437),
+    # which garbles any letter outside ASCII in a path: Python's own, or the copy a failed write leaves.
+    $encoding = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+    try {
+        $python = $null
+        if (Has-Command uv) {
+            $found = Invoke-NativeCapture { uv python find ">=3.9" }
+            if ($found.ExitCode -eq 0 -and $found.Output) { $python = ($found.Output -split "`r?`n")[-1].Trim() }
+        }
+        if (-not $python) {
+            # A python.exe under WindowsApps may only open the Microsoft Store, so it is not tried.
+            $python = Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+                Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1 -ExpandProperty Source
+        }
+        if (-not $python) { return $null }
+        $file = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "csa-history-$([guid]::NewGuid().ToString('N')).py")
+        try {
+            Invoke-WebRequest -Uri "$CsaRawBase/csa-history-retention.py" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile $file -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+            $result = Invoke-NativeCapture { & $python -I $file @ToolArgs }
+        } catch {
+            return $null
+        } finally {
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+        }
+        $rows = @($result.Output -split "`r?`n" | ForEach-Object {
+            $part = $_ -split "`t", 3
+            if ($part.Count -eq 3) { [pscustomobject]@{ Kind = $part[0]; Client = $part[1]; Text = $part[2] } }
+        })
+        if ($rows.Count -eq 0 -and $result.ExitCode -ne 0) { return $null }
+        return ,$rows
+    } finally {
+        try { [Console]::OutputEncoding = $encoding } catch { }
+    }
+}
+
+function Show-CsaHistoryPreview {
+    $rows = Invoke-CsaHistoryTool @('plan')      # not in @(...): the list would be nested in another
+    if (-not $rows) { Write-Host "                       what each client does now couldn't be checked, or none is installed yet" }
+    foreach ($row in $rows) {
+        if ($row) { Write-Host "                       $($row.Client): $($row.Text)" }
+    }
+}
+
+function Setup-HistoryRetention {
+    Write-Info "Keeping AI conversation history for at least 90 days"
+    $rows = Invoke-CsaHistoryTool @('apply')
+    if ($null -eq $rows) {
+        Write-Warn "Couldn't check how long conversations are kept (it needs Python and a download from GitHub)."
+        return
+    }
+    foreach ($row in $rows) {
+        switch ($row.Kind) {
+            'done'    { Write-Success "$($row.Client) $($row.Text)" }
+            'ok'      { Write-Host "  $($row.Client): $($row.Text)" }
+            default   { Write-Warn "$($row.Client): $($row.Text)" }
+        }
+    }
+    foreach ($row in @($rows | Where-Object { $_.Kind -eq 'short' })) {
+        $name = if ($row.Client -eq 'Claude Code') { 'claude' } else { 'gemini' }
+        # Not Confirm-Step: there Enter is a yes, and so is nobody being there. This was somebody's choice.
+        if ($env:NONINTERACTIVE) {
+            Write-Host "  Left as it is. Run this again in a terminal to be asked about raising it."
+            continue
+        }
+        $question = "Raise $($row.Client) to 90 days? [y/N]"
+        Write-CsaLog $question 'prompt'
+        $reply = Read-Host $question
+        Write-CsaLog "answered: '$reply'" 'prompt'
+        if ($reply -match '^[Yy]') {
+            $raised = Invoke-CsaHistoryTool @('apply', '--raise', $name)
+            if ($null -ne $raised -and $raised.Count -gt 0 -and $raised[0].Kind -eq 'done') {
+                Write-Success "$($raised[0].Client) $($raised[0].Text)"
+            } else {
+                Write-Warn "Not raised$(if ($null -ne $raised -and $raised.Count -gt 0) { ": $($raised[0].Text)" })"
+            }
+        } else {
+            Write-Host "  Left as it is."
+        }
+    }
+}
+
 function Main {
     Write-Info "Cloud Security Alliance - Windows AI Tools Setup $ScriptVersion"
 
@@ -2902,6 +2995,7 @@ function Main {
     Install-Codex
     Install-Gemini
     Setup-ClaudeEnv
+    Setup-HistoryRetention
     Setup-PluginMarketplaces
     Install-Plugins
     Register-CSAMcpServer

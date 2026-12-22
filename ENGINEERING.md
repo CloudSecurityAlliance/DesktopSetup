@@ -93,6 +93,7 @@ scripts/
   csa-plugins.txt            # public plugin list, fetched from HEAD at runtime
   csa-plugins-internal.txt   # CSA-internal plugin list, same
   csa-mcp-registrations.py   # CSA MCP registration audit and repair, fetched from HEAD at runtime (macOS)
+  csa-history-retention.py   # 90 days of AI conversation history, fetched from HEAD at runtime (both platforms)
 tools/
   check-all.sh               # everything CI runs, locally, in one command
   check-*.py                 # fourteen repo-specific checks; all fourteen also run in CI
@@ -790,6 +791,66 @@ window, so `windows-ai-tools.ps1` always makes its own list and removes it in it
 other two clear `CSA_TODO_FILE` before `Main`. Otherwise an item can go to a list nobody shows.
 
 `Sort-Object` is not stable on 5.1, so ordering is built from an explicit read-position key.
+
+### Conversation history
+
+Claude Code and Gemini CLI delete conversations after 30 days by default
+([#203](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/203)). `setup_history_retention` /
+`Setup-HistoryRetention` fetch `csa-history-retention.py` and run it, so both platforms share one
+implementation. It is one file because Windows PowerShell 5.1's `ConvertTo-Json` can't be trusted
+with someone's settings: it cuts nesting off at two levels by default and reformats the rest.
+
+- **90 days is a floor, not a value.** Missing is set; longer, or deletion turned off, is left alone.
+- **A shorter value is somebody's choice.** It is raised only after a typed yes, so the step doesn't use
+  `confirm` / `Confirm-Step`, where Enter and `NONINTERACTIVE` both mean yes.
+- **What Gemini CLI's system files say is left alone.** The user's own file outranks
+  `system-defaults.json`, so writing 90 days there would shorten an organization's longer period, or
+  turn deletion back on.
+- **Gemini CLI's rules are read as its own code reads them** (`validateRetentionConfig` in 0.68.0).
+  It deletes nothing when deletion is off, it can't read the period (`0d` and `90 days` included), the
+  period is shorter than `minRetention` (a day when missing or unreadable), the count is below 1 (`null`
+  included), or there is neither a period nor a count. Periods take any number of digits, so
+  `0000000060d` is 60 days. In each of these, writing 90 days would turn deletion on, so the step
+  doesn't. A period JavaScript reads as false (`0`, `""`) with a count deletes by count only, and
+  adding a period would add a second way to delete, so that is left alone too, as is a value of a type
+  Gemini CLI reads its own way (`"false"`, `"9"`).
+- **Only `maxAge` is written, never `enabled`, and only where the rules set neither `enabled` nor
+  `maxCount`.** Gemini CLI merges the user's group with its own defaults, so `maxAge` alone is
+  enough. Gemini CLI 0.33.0 turned deletion on by default and gave it 30 days in the same change;
+  every version before that has it off, so there a period changes nothing. Rules that set `enabled`
+  or `maxCount` without a period are another matter: 30 days to 0.33.0 and later, no deletion by
+  age to older versions, which can share the same file (two Node versions under nvm, say). Adding
+  a period there would start deleting for the older one, so those are left with a note. The step
+  doesn't look at which version is installed: a command can lead to another package than the one
+  beside it.
+- **`system-defaults.json` may or may not count.** Gemini CLI skips it unless its owner and permissions,
+  and its folders', pass a check of its own. Rather than copy that check, the step judges the person's
+  settings with and without the file, and changes them only when both agree.
+- **A settings file that can't be written back exactly is left alone:** comments (Gemini CLI allows
+  them), a number a float can't hold, a byte-order mark. So is an empty Gemini CLI settings file:
+  Gemini CLI stops at one with an error, so it deletes nothing until the file is fixed.
+- **The file is written in place, not swapped for a new one.** A new file loses the old one's access
+  list and links on both platforms, and a failed swap on Windows can lose the file itself. A copy of
+  what it held goes to the user's own temporary folder first (mode 600). If a write fails partway, that
+  is put back and the copy removed; if putting it back fails too, the run says the file may be damaged
+  and names the copy. On Windows, uv's output and the tool's are read as UTF-8, so a user folder
+  with letters outside ASCII is named as it is. It is opened without waiting, and refused unless it is an ordinary file, so a
+  FIFO can't hold the run. A new file is written whole under another name and hard-linked into place,
+  which never replaces one that appeared meanwhile.
+- **Only the current profile is covered**, the one `CLAUDE_CONFIG_DIR` or `GEMINI_CLI_HOME` names.
+  Claude Code's managed settings, and either client's project settings, can still override it, and the
+  step doesn't look. A Gemini CLI project whose `minRetention` is longer than 30 days and up to 90 has deletion off
+  until the user's 90 days turn it on there; the README says so.
+- **Accepted:** an edit by another program in the instant between the last look at the file and the
+  write is lost, and a power cut in that instant can leave the file damaged. On macOS and Linux a write
+  by its owner clears a set-user-ID bit on the file, which a settings file has no reason to carry. A run
+  killed partway through a write leaves the copy in the temporary folder without naming it. A
+  system-defaults file named only in Gemini CLI's own `.env` files isn't read. Gemini CLI before
+  0.25.0 ignores `GEMINI_CLI_HOME`, so with that set, the step changes a file such a version doesn't
+  read. On Windows,
+  the copy takes the temporary folder's permissions, which are normally the user's alone.
+
+Tests: `tests/test_history_retention.py` and `tests/HistoryRetention.Tests.ps1`.
 
 ### A Homebrew that belongs to another account
 
