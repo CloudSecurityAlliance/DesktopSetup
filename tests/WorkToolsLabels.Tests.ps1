@@ -58,7 +58,9 @@ BeforeAll {
         $pending = ''
         foreach ($record in @(& $Run 6>&1)) {
             if ($record -isnot [System.Management.Automation.InformationRecord]) {
-                foreach ($line in ("$record" -split '\r?\n')) { $lines.Add($line) }
+                # Pipeline output ends its line, after any -NoNewline text before it.
+                foreach ($line in (($pending + "$record") -split '\r?\n')) { $lines.Add($line) }
+                $pending = ''
                 continue
             }
             if ($record.Tags -notcontains 'PSHOST') { continue }
