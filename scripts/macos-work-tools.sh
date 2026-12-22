@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T21:12Z"
+SCRIPT_VERSION="2026-12-22T21:20Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -677,12 +677,13 @@ csa_shell_startup_files() {
       # tcsh reads ~/.tcshrc, or ~/.cshrc when there's no ~/.tcshrc; then ~/.login.
       if [[ -e "$HOME/.tcshrc" ]]; then printf '%s\n' "$HOME/.tcshrc"; else printf '%s\n' "$HOME/.cshrc"; fi
       printf '%s\n' "$HOME/.login" ;;
-    *)      printf '%s\n' "$HOME/.profile" ;;
+    */sh|*/ksh|*/dash) printf '%s\n' "$HOME/.profile" ;;
+    # Any other shell (pwsh, nu, ...): no file known, so the user is told what to add.
   esac
 }
 
 # Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space):
-# $2 whole: an absolute path starting the line or after a separator, an opening bracket or a quote
+# $2 whole: an absolute path starting the line or after a separator, a bracket, a backtick or a quote
 # (so not /Volumes/x/opt/homebrew/bin), and ending, with or without a trailing slash, at the end of
 # the line, a separator or a quote (so /opt/homebrew/bin and not /opt/homebrew/bin/python3); or followed by
 # /brew shellenv, Homebrew's own line. In an alias or a function too: Homebrew on demand is the
@@ -698,12 +699,19 @@ csa_file_names_dir() {
         p = (off + i == 1) ? "" : substr($0, off + i - 1, 1)
         rest = substr(s, i + length(d)); c = substr(rest, 1, 1)
         if (c == "/" && substr(rest, 1, 14) != "/brew shellenv") c = substr(rest, 2, 1)
-        if ((substr(d, 1, 1) != "/" || p == "" || index(":;=( \t\"", p) || p == q) &&
-            (c == "" || index(":;=) \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")) { found = 1; exit }
+        if ((substr(d, 1, 1) != "/" || p == "" || index(":;=(` \t\"", p) || p == q) &&
+            (c == "" || index(":;=)` \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")) { found = 1; exit }
         off += i; s = substr(s, i + 1)
       }
     }
     END { exit !found }' "$1" 2>/dev/null
+}
+
+# Whether ~/.zshenv assigns ZDOTDIR (plain, exported or typeset), not only reads it: a template's
+# HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history" doesn't move zsh's files. A regular file only, as bytes.
+csa_zshenv_sets_zdotdir() {
+  [[ -f "$HOME/.zshenv" ]] || return 1
+  LC_ALL=C grep -Eqs '^[[:space:]]*((export|typeset[[:space:]]+-x)[[:space:]]+)?ZDOTDIR=' "$HOME/.zshenv"
 }
 
 # Homebrew's line for the login shell, or nothing where there's no line to give: a shell with
@@ -735,7 +743,7 @@ csa_brew_shellenv_target() {
   if [[ "${SHELL:-/bin/zsh}" == */zsh ]]; then
     local zdot_set=no zdot_named=no
     if [[ -n "${ZDOTDIR-}" && "$ZDOTDIR" != "$HOME" ]]; then zdot_set=yes; fi
-    if csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; then zdot_named=yes; fi
+    if csa_zshenv_sets_zdotdir; then zdot_named=yes; fi
     if [[ "$zdot_set" != "$zdot_named" ]]; then
       printf '%s\n' "-"
       return 0

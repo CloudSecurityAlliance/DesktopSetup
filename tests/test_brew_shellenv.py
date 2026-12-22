@@ -91,7 +91,7 @@ git() { echo set; }
 INSTALL_DEV=false
 """
 SHARED = ("csa_brew_on_default_path() {", "csa_shell_startup_files() {", "csa_file_names_dir() {",
-          "csa_brew_shellenv_target() {", "csa_brew_shellenv_line() {", "csa_brew_shellenv_plan_target() {",
+          "csa_zshenv_sets_zdotdir() {", "csa_brew_shellenv_target() {", "csa_brew_shellenv_line() {", "csa_brew_shellenv_plan_target() {",
           "csa_tilde() {", "csa_persist_brew_shellenv() {", "install_homebrew() {")
 BANNER = "IMPORTANT: Your shell configuration has been updated."
 NOTE = "Homebrew's line is in ~/zdot/.zprofile"
@@ -123,7 +123,11 @@ def _banner(text: str, name: str) -> str:
 
 def run(text: str, name: str, call: str, home: pathlib.Path, etc: pathlib.Path, env: dict[str, str]) -> str:
     """Output of `call`, then `path_updated=<n>`, run on the script's own functions."""
-    parts = ["set -euo pipefail", "path_updated=0", 'CSA_BREW_RC_WRITTEN=""', STUBS]
+    # Each script's own initializers, so a run that writes nothing shows what the script starts with.
+    inits = [re.search(r"^" + v + r"=.*$", text, re.M) for v in ("path_updated", "CSA_BREW_RC_WRITTEN")]
+    if not all(inits):
+        raise AssertionError(f"{name}: cannot find path_updated's or CSA_BREW_RC_WRITTEN's initializer")
+    parts = ["set -euo pipefail"] + [m.group(0) for m in inits] + [STUBS]
     for start in SHARED:
         parts.append(_block(text, start, name))
     parts += [_plan_row(text, name), _banner(text, name)]
@@ -277,6 +281,13 @@ def problems(text: str, name: str) -> list[str]:
         case(f"ZDOTDIR set, Homebrew only in {rel}: the line is added", env={"ZDOTDIR": "<home>/zdot"},
              files={"zdot/.keep": "", ".zshenv": ZENV, rel: ZENV * (rel == ".zshenv") + f"{LINE}\n"},
              expect={"zdot/.zprofile": WRITTEN}, updated=1)
+    case("ZDOTDIR exported from ~/.zprofile, only read in ~/.zshenv: told the line",
+         env={"ZDOTDIR": "<home>/zdot"},
+         files={"zdot/.keep": "", ".zprofile": ZENV, ".zshenv": 'HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"\n'},
+         expect={"zdot/.zprofile": None}, says=LINE, not_says="Adding Homebrew")
+    case("ZDOTDIR typeset -x in ~/.zshenv: written there", env={"ZDOTDIR": "<home>/zdot"},
+         files={"zdot/.keep": "", ".zshenv": "typeset -x ZDOTDIR=$HOME/zdot\n"},
+         expect={"zdot/.zprofile": WRITTEN}, updated=1)
     case("ZDOTDIR exported from ~/.zprofile, which a new terminal reads first: told the line",
          env={"ZDOTDIR": "<home>/zdot"}, files={"zdot/.keep": "", ".zprofile": ZENV},
          expect={".zprofile": ZENV, "zdot/.zprofile": None}, says=LINE, not_says="Adding Homebrew")
@@ -302,6 +313,14 @@ def problems(text: str, name: str) -> list[str]:
          files={".bash_profile": "", ".bashrc": f"{LINE}\n"}, says=LINE)
     case("bash, set up in ~/.profile behind an empty ~/.bash_profile: told the line", env={"SHELL": "/bin/bash"},
          files={".bash_profile": "", ".profile": f"{LINE}\n"}, says=LINE)
+    case("Homebrew on demand with backticks: left alone",
+         files={".zshrc": "brewon() { eval `/opt/homebrew/bin/brew shellenv`; }\n"},
+         expect={".zprofile": None}, not_says="Adding Homebrew")
+    case("pwsh, with an old ~/.profile it doesn't read: told what to add",
+         env={"SHELL": "/opt/homebrew/bin/pwsh"}, files={".profile": f"{LINE}\n"},
+         says="Add /opt/homebrew/bin to PATH")
+    case("sh, set up in ~/.profile: nothing said", env={"SHELL": "/bin/sh"},
+         files={".profile": f"{LINE}\n"}, not_says="isn't on PATH")
     case("tcsh: told what to add, not a line it can't run", env={"SHELL": "/bin/tcsh"},
          says="Add /opt/homebrew/bin to PATH", not_says="eval")
     case("tcsh, set up in ~/.tcshrc: nothing said", env={"SHELL": "/bin/tcsh"},
@@ -372,6 +391,10 @@ def problems(text: str, name: str) -> list[str]:
             found.append(f"{name}: the banner is {'missing' if updated else 'shown'} with path_updated={updated}")
         if "source ~/.zshrc" in out:
             found.append(f"{name}: the banner still names ~/.zshrc")
+    out = case("the banner after a run that wrote nothing", call="install_homebrew; banner",
+               files={".zprofile": WRITTEN})
+    if BANNER in out:
+        found.append(f"{name}: the banner is shown after a run that wrote nothing")
     for env, files, note in (({"ZDOTDIR": "<home>/zdot"}, {"zdot/.keep": "", ".zshenv": ZENV}, True),
                              ({}, {}, False)):
         out = case(f"the banner's note, ZDOTDIR {'set' if note else 'unset'}", call="install_homebrew; banner",
@@ -414,9 +437,15 @@ def self_test() -> bool:
         ("a bare `brew shellenv` counted as a setup", "s = $0; off = 0\n",
          "s = $0; off = 0; if (/brew shellenv/) { found = 1; exit }\n"),
         ("any mention of the prefix's bin counted",
-         '(c == "" || index(":;=) \\t\\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")', "(1)"),
+         '(c == "" || index(":;=)` \\t\\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")', "(1)"),
         ("a path matched from anywhere", '(substr(d, 1, 1) != "/" || p == "" ||', "(1 ||"),
-        ("a path after an opening bracket not matched", 'index(":;=( \\t\\"", p)', 'index(":;= \\t\\"", p)'),
+        ("a path after a backtick not matched", 'index(":;=(` \\t\\"", p)', 'index(":;=( \\t\\"", p)'),
+        ("ZDOTDIR counted as set wherever it's named", '  LC_ALL=C grep -Eqs \'^[[:space:]]*((export|typeset[[:space:]]+-x)[[:space:]]+)?ZDOTDIR=\' "$HOME/.zshenv"',
+         '  LC_ALL=C grep -qs ZDOTDIR "$HOME/.zshenv"'),
+        ("typeset -x not an assignment", "((export|typeset[[:space:]]+-x)[[:space:]]+)?", "(export[[:space:]]+)?"),
+        ("~/.profile read for any shell", "    */sh|*/ksh|*/dash) printf", "    *) printf"),
+        ("the run starts with path_updated=1", "\npath_updated=0 ", "\npath_updated=1 "),
+        ("a path after an opening bracket not matched", 'index(":;=(` \\t\\"", p)', 'index(":;=` \\t\\"", p)'),
         ("Homebrew's own line not counted", ' || substr(rest, 1, 14) == "/brew shellenv"', ""),
         ("FIFOs read", '  [[ -f "$1" ]] || return 1\n', ""),
         ("/etc/paths.d not read", 'grep -qsxF "$1" /etc/paths /etc/paths.d/* 2>/dev/null',
@@ -442,7 +471,7 @@ def self_test() -> bool:
         ("a directory that can't be written promised", ' || [[ ! -e "$target" && ! -w "${target%/*}" ]]', ""),
         ("ZDOTDIR's origin not checked", '    if [[ "$zdot_set" != "$zdot_named" ]]; then', "    if false; then"),
         ("ZDOTDIR trusted wherever it was set",
-         '    if csa_file_names_dir "$HOME/.zshenv" ZDOTDIR; then zdot_named=yes; fi\n', "    zdot_named=$zdot_set\n"),
+         '    if csa_zshenv_sets_zdotdir; then zdot_named=yes; fi\n', "    zdot_named=$zdot_set\n"),
         ("bash's other login files read", '"$HOME/.bashrc"; fi\n          break\n', '"$HOME/.bashrc"; fi\n'),
         ("bash's first login file assumed", '        if [[ -e "$f" ]]; then\n', "        if true; then\n"),
         ("bash's sourced ~/.bashrc not read",
