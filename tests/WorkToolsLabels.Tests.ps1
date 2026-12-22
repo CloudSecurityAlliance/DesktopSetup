@@ -49,15 +49,18 @@ BeforeAll {
     function Invoke-NativeCapture { param([scriptblock]$Command) }
     function Invoke-NativeOutput { param([scriptblock]$Command) }
 
-    # The lines a function showed, as the console would: only Write-Host's records (tagged
-    # PSHOST; Write-Information's are hidden by default), and a -NoNewline write joined to the
-    # next one, as it would be on screen.
+    # The lines a function showed, as the console would: Write-Host's records (tagged PSHOST;
+    # Write-Information's are hidden by default), a -NoNewline write joined to the next one,
+    # and whatever it wrote to the pipeline, which the console prints too.
     function script:Get-Shown {
         param([scriptblock]$Run)
         $lines = New-Object System.Collections.Generic.List[string]
         $pending = ''
         foreach ($record in @(& $Run 6>&1)) {
-            if ($record -isnot [System.Management.Automation.InformationRecord]) { continue }
+            if ($record -isnot [System.Management.Automation.InformationRecord]) {
+                foreach ($line in ("$record" -split '\r?\n')) { $lines.Add($line) }
+                continue
+            }
             if ($record.Tags -notcontains 'PSHOST') { continue }
             $pending += "$($record.MessageData)"
             if (-not ($record.MessageData -is [System.Management.Automation.HostInformationMessage] -and
@@ -108,11 +111,13 @@ Describe 'The work tools name their apps as macOS does (#229)' {
     }
 
     It 'tells <Profile> users, <Gh> and <Editor>, to sign in to every core app, joined as macOS does' -ForEach @(
-        @{ Profile = 'Core';      Dev = $false; Gh = 'without gh'; Editor = 'VS Code installed' }
-        @{ Profile = 'Core';      Dev = $false; Gh = 'with gh';    Editor = 'VS Code missing' }
-        @{ Profile = 'Developer'; Dev = $true;  Gh = 'without gh'; Editor = 'VS Code installed' }
-        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh';    Editor = 'VS Code missing' }
-        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh';    Editor = 'VS Code installed' }
+        foreach ($profile in 'Core', 'Developer') {
+            foreach ($gh in 'without gh', 'with gh') {
+                foreach ($editor in 'VS Code missing', 'VS Code installed') {
+                    @{ Profile = $profile; Dev = ($profile -eq 'Developer'); Gh = $gh; Editor = $editor }
+                }
+            }
+        }
     ) {
         $script:InstallDev = $Dev
         if ($Gh -eq 'with gh') { Mock Has-Command { $Name -eq 'gh' } }
