@@ -173,20 +173,21 @@ def main() -> int:
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
     # A brew that records every call and changes the node and npm in $PREFIX/bin the way the real
-    # one would. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
+    # one would: a link is a symlink into $PREFIX/Cellar. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
     # NAME is in $OUTDATED, as Homebrew does. Linking or upgrading the unversioned node gives
     # $BREW_NODE_AFTER; linking or upgrading node@24 gives v24.9.0, and its upgrade drops the link
-    # when $UPGRADE_DROPS_LINK is set.
+    # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too.
     brew = """#!/bin/sh
 echo "brew $*" >> "$LOG"
-put() { for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/bin/$t"; chmod 755 "$PREFIX/bin/$t"; done; }
+put() { mkdir -p "$PREFIX/Cellar/n/$1/bin"; for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/Cellar/n/$1/bin/$t"; chmod 755 "$PREFIX/Cellar/n/$1/bin/$t"; ln -sf "../Cellar/n/$1/bin/$t" "$PREFIX/bin/$t"; done; }
+has() { case " $(tr '\\n' ' ' < "$HAS") " in *" $1 "*) return 0;; *) return 1;; esac; }
 case "$*" in
   "--prefix") echo "$PREFIX";;
   "list --formula "*) case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
   "outdated "*) case " $OUTDATED " in *" $2 "*) echo "$2"; exit 1;; esac;;
   "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
   "upgrade node"|"link node") put "$BREW_NODE_AFTER";;
-  "link --overwrite --force node@24") put v24.9.0;;
+  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; has node@24 && put v24.9.0;;   # a link needs the keg
   "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; else put v24.9.0; fi;;
 esac
 exit 0
@@ -202,9 +203,12 @@ exit 0
         ("node@22 linked, node@24 installed as a dependency", "node@22 node@24", "", None, "v22.3.0", "", "", True,
          "kept", [], ["link", "upgrade", "install"], "kept", "v22.3.0"),
         ("node@24 linked and outdated", "node@24", "node@24", None, "v24.1.0", "", "", True,
-         "kept", ["brew upgrade node@24"], ["link", "uninstall"], "kept", "v24.9.0"),
+         "kept; Homebrew's node@24 upgraded if outdated", ["brew upgrade node@24"], ["link", "uninstall"], "kept", "v24.9.0"),
         ("node@24 outdated, and its upgrade drops the link (#81)", "node@24", "node@24", None, "v24.1.0", "", "1", True,
          "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"], "kept", "v24.9.0"),
+        ("node@24's upgrade drops the link and relinking fails", "node@24", "node@24", None, "v24.1.0", "", "nolink", True,
+         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"],
+         "WARN The Node.js first on PATH is", "none"),
         ("Homebrew's node 20 linked", "node", "node", None, "v20.1.0", "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
          "Upgrading and linking Homebrew's", "v26.15.0"),
@@ -215,7 +219,7 @@ exit 0
          "upgrade and link Homebrew's node", ["brew upgrade node"], ["uninstall", "node@24"],
          "WARN The Node.js first on PATH is v20.1.0", "v20.1.0"),
         ("only node@24 installed, not linked", "node@24", "", None, None, "", "", True,
-         "upgrade and link node@24", ["brew link --overwrite --force node@24"], ["uninstall", "install"],
+         "upgrade and link node@24", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall", "install"],
          "Upgrading and linking Node.js (node@24)", "v24.9.0"),
         ("an nvm v20 first on PATH, Homebrew's node 26 behind it", "node mongosh", "node", "v20.1.0", "v26.15.0", "v27.0.0", "", True,
          "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
@@ -223,13 +227,15 @@ exit 0
          "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
         ("a non-Homebrew Node 22 with no npm", "node@24", "", "v22.3.0", None, "", "", False,
          "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "has no npm", "v22.3.0"),
+        ("an Intel Mac's .pkg Node 20 in /usr/local/bin, Homebrew's prefix", "", "", None, "pkg:v20.1.0", "", "", True,
+         "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
         ("no Node at all", "", "", None, None, "", "", True,
          "install node@24", ["brew install node@24", "brew link --overwrite --force node@24"], ["uninstall"],
          "Installing Node.js LTS", "v24.9.0"),
         ("a non-Homebrew Node that meets the floor", "", "", "v24.1.0", None, "", "", True,
          "kept", [], ["link", "upgrade", "install"], "kept", "v24.1.0"),
     ]
-    tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh")
+    tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
     body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())
     for what, has, outdated, first, linked, after, drops, npm, plan, must, must_not, says, final in cases:
         with tempfile.TemporaryDirectory() as td:
@@ -245,10 +251,18 @@ exit 0
             (bin_dir / "brew").write_text(brew, encoding="utf-8")
             (bin_dir / "brew").chmod(0o755)
             for d, version, with_npm in ((first_dir, first, npm), (prefix / "bin", linked, True)):
+                if not version:
+                    continue
+                plain = d == first_dir or version.startswith("pkg:")
+                version = version.removeprefix("pkg:")
+                # Homebrew links into its Cellar; anything else is a plain file.
+                where = d if plain else prefix / "Cellar" / "n" / version / "bin"
+                where.mkdir(parents=True, exist_ok=True)
                 for tool in ("node", "npm") if with_npm else ("node",):
-                    if version:
-                        (d / tool).write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
-                        (d / tool).chmod(0o755)
+                    (where / tool).write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
+                    (where / tool).chmod(0o755)
+                    if not plain:
+                        os.symlink(f"../Cellar/n/{version}/bin/{tool}", d / tool)
             log, state = root / "log", root / "has"
             log.write_text("", encoding="utf-8")
             state.write_text(has + "\n", encoding="utf-8")
@@ -260,8 +274,12 @@ exit 0
             calls = log.read_text(encoding="utf-8").splitlines()
             ran = [c for c in calls if not c.startswith(("brew list", "brew outdated", "brew --prefix"))]
             planned = next((l for l in out.splitlines() if l.startswith("PLAN ")), "")
+            at = 0                              # the calls that must run, in this order
+            for c in calls:
+                if at < len(must) and c == must[at]:
+                    at += 1
             good = (rc == 0 and plan in planned and says in out and f"AFTER {final}" in out
-                    and all(c in calls for c in must)
+                    and at == len(must)
                     and not any(w in c for c in ran for w in must_not))
             check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
                   + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))

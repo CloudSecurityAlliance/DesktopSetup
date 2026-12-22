@@ -388,7 +388,8 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   only if the upgrade dropped its link (#81); `brew outdated NAME` exits 1 when NAME is
   outdated, so its output is read, not its status. One that isn't Homebrew's (nvm, a `.pkg`)
   is left alone with a warning that names it, since changing Homebrew's wouldn't change what
-  runs. Otherwise Homebrew's unversioned `node` is upgraded and linked, never removed: removing
+  runs. Homebrew's is a link into its `Cellar` or a keg's own `bin`, not merely a file under
+  its prefix: on Intel Macs a `.pkg` Node sits in `/usr/local/bin`, Homebrew's prefix, too. Otherwise Homebrew's unversioned `node` is upgraded and linked, never removed: removing
   it with `--ignore-dependencies` broke formulae that depend on it (`mongosh`, for one), and the
   next `brew upgrade` put it back anyway. With no Homebrew `node`, `node@24` is installed and
   force-linked.

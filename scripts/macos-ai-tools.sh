@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T01:17Z"
+SCRIPT_VERSION="2026-12-22T01:24Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1182,11 +1182,13 @@ node_meets_floor() {
 # What install_node will do (#228), so the plan and the run can't disagree. The Node that matters
 # is the one first on PATH: the next npm runs it.
 #   keep     - it meets the floor and has npm beside it, whatever installed it
-#   foreign  - it isn't Homebrew's (nvm, a .pkg): changing Homebrew's wouldn't change what runs
+#   foreign  - it isn't Homebrew's (nvm, a .pkg): changing Homebrew's wouldn't change what runs.
+#              Homebrew's is a link into its Cellar, or a keg's own bin; on Intel Macs a .pkg
+#              Node sits in /usr/local/bin too, Homebrew's prefix, as a plain file.
 #   brew     - Homebrew's unversioned node is installed: upgrade and link it, never remove it
 #   node24   - install or upgrade node@24 (LTS) and link it
 node_action() {
-  local first prefix=""
+  local first prefix="" target="" homebrews=""
   if node_meets_floor && has_command npm; then
     echo keep
     return 0
@@ -1195,7 +1197,18 @@ node_action() {
   if has_command brew; then
     prefix="$(brew --prefix 2>/dev/null)" || prefix=""
   fi
-  if [[ -n "$first" && ( -z "$prefix" || "$first" != "$prefix"/* ) ]]; then
+  if [[ -n "$first" && -n "$prefix" ]]; then
+    case "$first" in
+      "$prefix"/Cellar/*|"$prefix"/opt/*) homebrews=1 ;;
+      "$prefix"/*)
+        if [[ -L "$first" ]]; then
+          target="$(readlink "$first" 2>/dev/null)" || target=""
+          [[ "$target" == *Cellar/* ]] && homebrews=1
+        fi
+        ;;
+    esac
+  fi
+  if [[ -n "$first" && -z "$homebrews" ]]; then
     echo foreign
   elif has_command brew && brew list --formula node >/dev/null 2>&1; then
     echo brew
@@ -1210,7 +1223,13 @@ node_plan_text() {
   local action
   action="$(node_action)" || action=""
   case "$action" in
-    keep) echo "installed ($(get_version node --version)), kept" ;;
+    keep)
+      if has_command brew && brew list --formula node@24 >/dev/null 2>&1; then
+        echo "installed ($(get_version node --version)), kept; Homebrew's node@24 upgraded if outdated"
+      else
+        echo "installed ($(get_version node --version)), kept"
+      fi
+      ;;
     foreign) echo "$(get_version node --version) at $(command -v node), not Homebrew's: left alone; it needs v${CSA_NODE_MIN} or later with npm" ;;
     brew) echo "upgrade and link Homebrew's node" ;;
     *)
@@ -1246,7 +1265,6 @@ install_node() {
         fi
       fi
       info "Node.js already installed: $(get_version node --version); kept"
-      return 0
       ;;
     foreign)
       warn "The Node.js first on PATH, $(get_version node --version) at $(command -v node), is not Homebrew's and is below v${CSA_NODE_MIN} or has no npm beside it. It is left alone: put a Node v${CSA_NODE_MIN} or later, with npm, first on PATH, then run this script again."
