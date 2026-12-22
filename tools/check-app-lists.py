@@ -102,7 +102,8 @@ class Spec:
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
                 # -p only prints it.
                 re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?!(?:-\w+\s+)*-\w*p\b)(?:-\w+\s+)*"
-                           rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
+                           rf"(?:[A-Za-z_]\w*(?:=(?:\"[^\"]*\"|'[^']*'|\S*))?\s+)*{n}\b"),
+                re.compile(rf"\bfor\s+{n}\s+in\b"),   # a loop variable named after it
                 re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b"),
                 re.compile(rf"\bprintf\s+-v\s*['\"]?{n}\b"),
             ]
@@ -114,6 +115,7 @@ class Spec:
             self.change = [
                 # PowerShell names don't care about case.
                 re.compile(rf"{var}\s*[-+*/]?=(?!=)", re.I),
+                re.compile(rf"\bforeach\s*\(\s*\$\{{?(?:script:|global:)?{n}\b\}}?\s+in\b", re.I),   # a loop variable
                 # One of several assigned at once: $CoreApps, $rest = ...
                 re.compile(rf"(?:\$[\w:]+\s*,\s*)+{var}\s*=(?!=)|{var}(?:\s*,\s*\$[\w:]+)+\s*=(?!=)", re.I),
                 re.compile(rf"{var}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert|SetValue)\(", re.I),
@@ -318,7 +320,9 @@ ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]
 # a PowerShell string, "$publisher.PowerToys" is the variable and then the text .PowerToys.
 VARIABLE = {
     # ${entry%%:*} and the like cut a part out of a variable; ${x:-text} adds text, so isn't one.
-    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?(?:(?:%%?|##?|\^\^?|,,?)[^}]*)?\}|\$\([^)]*\)|\$\w+|\$[@*]"),
+    # So are ${label:0:width} and ${app_name:-$label}, whose default is itself a variable.
+    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?(?:(?:%%?|##?|\^\^?|,,?)[^}]*|:\s*\w+(?::\w+)?|:?[-=+]\$\w+)?\}"
+                    r"|\$\([^)]*\)|\$\w+|\$[@*]"),
     WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*|@\w+"),
 }
 IN_STRING = {
@@ -334,7 +338,7 @@ def literal_install(path: str, line: str) -> bool:
     line = code_of(re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line))  # a definition's own name
     call = re.compile(rf"(?<![\w$-])(?:{INSTALLERS[path]})(?![\w-])", re.I if path == WIN else 0)
     for m in call.finditer(line):
-        if re.search(r"\bGet-Command\s+(?:-Name\s*:?\s*)?['\"]?$", line[:m.start()], re.I):
+        if re.search(r"\b(?:Get-Command|Has-Command|command\s+-v)\s+(?:-Name\s*:?\s*)?['\"]?$", line[:m.start()], re.I):
             continue  # the installer is what is looked up
         rest = re.split(r"[;|]|&&|\s#", line[m.end():], maxsplit=1)[0]
         target = False
@@ -647,6 +651,7 @@ def self_test(verbose: bool) -> bool:
         ("[Array]::Copy into it", "[Array]::Copy($backup, $CoreApps, $CoreApps.Length)"),
         ("$CoreApps.SetValue(…)", "$CoreApps.SetValue($app, 0)"),
         ("$CoreApps, $rest = …", "$CoreApps, $rest = $entries"),
+        ("foreach ($CoreApps in …)", "foreach ($CoreApps in $DevWingetApps) { Install-WingetPackage $CoreApps.Label $CoreApps.Id }"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
@@ -659,6 +664,12 @@ def self_test(verbose: bool) -> bool:
          win + "\nfunction F {\n    [Array]::Copy($CoreApps, $backup, $CoreApps.Length)\n}\n", None)
     case("a list named in a trailing comment is not a change", MAC,
          mac + '\nf() {\n  IFS=: read -r label cask app_name <<< "$entry"  # entry from CSA_CORE_APPS\n}\n', None)
+    for label, line in [
+        ("a loop variable named after a list", 'for CSA_CORE_APPS in "${CSA_DEV_TOOLS[@]}"; do :; done'),
+        ("a local after a name with a value", 'local entry="" label cask app_name CSA_CORE_APPS'),
+    ]:
+        case(f"{label} is reported", MAC, mac + "\nf() {\n  " + line + "\n}\n",
+             ["assigned or changed outside its one declaration"])
     case("printing a list's declaration is not a change", MAC,
          mac + "\nf() {\n  declare -p CSA_CORE_APPS\n}\n", None)
     case("copying a list into another variable is not a change to it", WIN,
@@ -717,6 +728,9 @@ def self_test(verbose: bool) -> bool:
     for label, path, line in [
         ("a subexpression", WIN, "Install-WingetPackage $($app.Label) $app.Id"),
         ("a part cut out of a variable", MAC, 'install_cask "${entry%%:*}" "$cask" "$app_name"'),
+        ("a default that is itself a variable", MAC, 'install_cask "$label" "$cask" "${app_name:-$label}"'),
+        ("a substring of a variable", MAC, 'install_formula "${label:0:width}" "$package"'),
+        ("a lookup by Has-Command", WIN, "if (-not (Has-Command Install-WingetPackage)) { return }"),
         ("a trailing comment naming the installer", MAC, 'install_formula "$label" "$package"  # install_formula handles upgrades'),
     ]:
         tail = "\nfunction F {\n    " + line + "\n}\n" if path == WIN else "\nextra() {\n  " + line + "\n}\n"

@@ -722,6 +722,7 @@ def world():
         except BaseException:  # what a failing case started goes before its folder does (#202)
             end_sessions(descendants=True)
             raise
+        end_sessions()  # and what its runs left, before the folder goes
 
 
 def snapshot(*roots):
@@ -4953,11 +4954,20 @@ class Rig(object):
         # SIGINT back to its default: a suite run as a `&` job or under nohup inherits it ignored,
         # bash cannot undo an ignore it starts with, and a case's Ctrl-C would never land (final
         # review of fc9614d).
-        p = subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
-                                cwd=str(self.root), text=True, start_new_session=True,
-                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-        RIG_SESSIONS.add(p.pid)
+        # The time limit and SIGTERM wait until the session is recorded, or what the shell starts at
+        # once could be missed by every sweep (#202). The shell gets this process's mask as it was.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM, signal.SIGTERM})
+
+        def child():
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        try:
+            p = subprocess.Popen([SHELL, str(prog)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
+                                 cwd=str(self.root), text=True, start_new_session=True, preexec_fn=child)
+            RIG_SESSIONS.add(p.pid)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         return p
 
     def run(self, script, body, stdin="", env=None, timeout=60, path_first=(), **kw):
@@ -6215,10 +6225,8 @@ def end_sessions(descendants=False):
     another process within one case. macOS gives them out in order, so that takes tens of thousands
     of new processes in a case's few seconds.)"""
     if RIG_SESSIONS or descendants:
-        try:
-            stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=descendants)
-        finally:
-            RIG_SESSIONS.clear()
+        stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=descendants)
+        RIG_SESSIONS.clear()  # only once they are stopped: a sweep cut short leaves them to the next
 
 
 def session_of(pid):
@@ -6508,7 +6516,39 @@ def leftovers_self_test():
     The cleanup comes in layers that overlap: Rig.run's own, the case alarm's, rig_dir()'s before the
     folder goes, and the sweep when a case ends. Take one out and another may still clean up, so a
     fixture can pass without it. Each was checked by taking it out together with the last two."""
-    return all([stuck_fixture(*f) for f in STUCK_FIXTURES])
+    return all([stuck_fixture(*f) for f in STUCK_FIXTURES] + [interrupted_sweep_keeps_sessions(),
+                                                               rig_shell_takes_signals()])
+
+
+def interrupted_sweep_keeps_sessions():
+    """A sweep cut short (SIGTERM, Ctrl-C) still knows the sessions, for the case's own sweep."""
+    saved, real = set(RIG_SESSIONS), globals()["stop_all"]
+    RIG_SESSIONS.clear()
+    RIG_SESSIONS.add(999999)  # beyond any process number in use: nothing real is touched
+
+    def cut_short(*args, **kw):
+        raise KeyboardInterrupt
+    globals()["stop_all"] = cut_short
+    try:
+        end_sessions()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        globals()["stop_all"] = real
+    kept = RIG_SESSIONS == {999999}
+    RIG_SESSIONS.clear()
+    RIG_SESSIONS.update(saved)
+    print(f"  {'ok  ' if kept else 'FAIL'}  a sweep cut short keeps the sessions it hadn't stopped")
+    return kept
+
+
+def rig_shell_takes_signals():
+    """The signals blocked while a Rig starts are not blocked in its shell: SIGTERM still ends it."""
+    with rig_dir() as t:
+        _, out, _ = Rig(t).run(MAC_ENTRY[0], "kill -TERM $$; echo survived", timeout=20)
+    ok = "survived" not in out
+    print(f"  {'ok  ' if ok else 'FAIL'}  a Rig's shell is not left blocking SIGTERM")
+    return ok
 
 
 def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text):
