@@ -235,6 +235,10 @@ jobs:
         run: |
           python3 tests/test_marketplace_https.py
           python3 tests/test_marketplace_https.py --self-test
+      - name: A failed claude command's reason is shown, whichever stream it was printed on (#229)
+        run: |
+          python3 tests/test_failure_reason_shown.py
+          python3 tests/test_failure_reason_shown.py --self-test
       - name: A Homebrew that belongs to another account is handed over, as the plan says (#82)
         run: |
           python3 tests/test_brew_access.py

@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T00:36Z"
+SCRIPT_VERSION="2026-12-22T16:22Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -1816,7 +1816,7 @@ sync_plugin_marketplaces() {
         added+=("$repo")
       else
         failed+=("$repo")
-        failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
+        failed_errs+=("${CSA_ADD_ERR:-<no output>}")
       fi
     done
 
@@ -1853,13 +1853,13 @@ setup_csa_mcp_server() {
   gh api "repos/$CSA_MCP_GATE_REPO" >/dev/null 2>&1 || return 0
 
   local add_err
-  if add_err="$(claude mcp add --transport http --scope user "$CSA_MCP_NAME" "$CSA_MCP_URL" 2>&1 >/dev/null)"; then
+  if add_err="$(claude mcp add --transport http --scope user "$CSA_MCP_NAME" "$CSA_MCP_URL" 2>&1)"; then
     success "Registered Claude Code MCP server: $CSA_MCP_NAME"
     info "Run /mcp inside Claude Code to authenticate with the CSA MCP server."
     info "  sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
   else
     warn "Failed to register Claude Code MCP server '$CSA_MCP_NAME':"
-    printf '      %s\n' "${add_err:-<no stderr output>}"
+    printf '      %s\n' "${add_err:-<no output>}"
   fi
 }
 
@@ -2194,8 +2194,9 @@ setup_csa_internal_tools() {
 # Leaves the reason for a failure in CSA_ADD_ERR, so call it directly, not inside $(...).
 csa_marketplace_add() {
   local url="https://github.com/$1.git" to n="${GIT_CONFIG_COUNT:-0}"
-  # `2>&1 >/dev/null`: keep stderr, the reason, and discard stdout.
-  if CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 >/dev/null)"; then
+  # `2>&1`: keep both streams. A command may give its reason on either, as Windows's
+  # Invoke-NativeCapture already assumes (#229).
+  if CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1)"; then
     return 0
   fi
   to="$(git ls-remote --get-url "$url" 2>/dev/null)" || to=""
@@ -2208,7 +2209,7 @@ csa_marketplace_add() {
   esac
   n=$((10#$n))
   CSA_ADD_ERR="$(env "GIT_CONFIG_COUNT=$((n + 1))" "GIT_CONFIG_KEY_$n=url.$url.insteadOf" "GIT_CONFIG_VALUE_$n=$url" \
-    claude plugin marketplace add "$1" 2>&1 >/dev/null)" || return 1
+    claude plugin marketplace add "$1" 2>&1)" || return 1
   # Updates outside this script get no second try, so say why they may fail.
   if [[ -z "${CSA_SSH_RULE_SAID:-}" ]]; then
     CSA_SSH_RULE_SAID=1
@@ -2389,7 +2390,8 @@ install_plugins() {
       market_usable+=("$market")
     else
       failed+=("marketplace $repo")
-      failed_errs+=("${CSA_ADD_ERR:-<no stderr output>}")
+      failed_errs+=("${CSA_ADD_ERR:-<no output>}")
+      printf '  ! %s\n      %s\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"
     fi
   done < <(printf '%s\n%s\n' "$public_list" "$internal_list" | plugin_list_entries)
 
@@ -2421,12 +2423,12 @@ install_plugins() {
     info "Installing ${#pending_installs[@]} plugin(s):"
     local plugin
     for plugin in "${pending_installs[@]}"; do
-      if inst_err="$(claude plugin install "$plugin" 2>&1 >/dev/null)"; then
+      if inst_err="$(claude plugin install "$plugin" 2>&1)"; then
         printf '  + %s\n' "$plugin"
       else
         failed+=("plugin $plugin")
-        failed_errs+=("${inst_err:-<no stderr output>}")
-        printf '  ! %s\n      %s\n' "$plugin" "${inst_err:-<no stderr output>}"
+        failed_errs+=("${inst_err:-<no output>}")
+        printf '  ! %s\n      %s\n' "$plugin" "${inst_err:-<no output>}"
       fi
     done
   fi
