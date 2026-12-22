@@ -396,7 +396,7 @@ def self_test() -> int:
     case("an escaped PowerShell variable name is said", "pluginrepositories",
          [(win_ai, "`$PluginMarketplaceRepos", "`$PluginRepositories")])
     case("a default printed when a value is empty is said", 'says "no account needed"',
-         [(ai, "${add_err:-<no stderr output>}", "${add_err:-<no account needed>}")])
+         [(ai, "${add_err:-<no output>}", "${add_err:-<no account needed>}")])
     case("the error helper prints", 'says "restart the terminal"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    error "Restart the terminal"\n')])
     case("a message given by -Object is said", 'says "run the installer again"',

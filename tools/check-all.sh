@@ -170,6 +170,10 @@ check python3 tests/test_marketplace_https.py --self-test
 check python3 tests/test_brew_access.py
 check python3 tests/test_brew_access.py --self-test
 
+step "a failed claude command's reason is shown, whichever stream it was printed on"
+check python3 tests/test_failure_reason_shown.py
+check python3 tests/test_failure_reason_shown.py --self-test
+
 step "AI conversation history is kept for 90 days, and nobody's own choice is overridden"
 check python3 tests/test_history_retention.py
 check python3 tests/test_history_retention.py --self-test

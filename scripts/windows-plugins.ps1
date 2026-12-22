@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-21T21:03Z"
+$ScriptVersion = "2026-12-22T16:02Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -745,7 +745,7 @@ function Install-Plugins {
         } else {
             $failed += [pscustomobject]@{
                 What   = "marketplace $repo"
-                Output = if ($result.Output) { $result.Output } else { '<no stderr output>' }
+                Output = if ($result.Output) { $result.Output } else { '<no output>' }
             }
         }
     }
@@ -783,7 +783,7 @@ function Install-Plugins {
             if ($result.ExitCode -eq 0) {
                 Write-Host "  + $plugin"
             } else {
-                $out = if ($result.Output) { $result.Output } else { '<no stderr output>' }
+                $out = if ($result.Output) { $result.Output } else { '<no output>' }
                 $failed += [pscustomobject]@{
                     What   = "plugin $plugin"
                     Output = $out
@@ -833,7 +833,7 @@ function Setup-PluginMarketplaces {
         } else {
             $failed += [pscustomobject]@{
                 Repo   = $repo
-                Output = if ($result.Output) { $result.Output } else { '<no stderr output>' }
+                Output = if ($result.Output) { $result.Output } else { '<no output>' }
             }
         }
     }
@@ -874,7 +874,7 @@ function Register-CSAMcpServer {
         Write-Info "  sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
     } else {
         Write-Warn "Failed to register Claude Code MCP server '$CSA_MCP_NAME':"
-        $msg = if ($result.Output) { $result.Output } else { '<no stderr output>' }
+        $msg = if ($result.Output) { $result.Output } else { '<no output>' }
         Write-Host "      $msg"
     }
 }
