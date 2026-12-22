@@ -186,9 +186,10 @@ case "$*" in
   "list --formula "*) case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
   "outdated "*) case " $OUTDATED " in *" $2 "*) echo "$2"; exit 1;; esac;;
   "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
-  "upgrade node"|"link node") put "$BREW_NODE_AFTER";;
+  "link node") put "$BREW_NODE_AFTER";;
+  "upgrade node") [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";;   # an upgrade refreshes a link, never makes one
   "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; has node@24 && put v24.9.0;;   # a link needs the keg
-  "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; else put v24.9.0; fi;;
+  "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;;
 esac
 exit 0
 """
@@ -268,17 +269,23 @@ exit 0
             state.write_text(has + "\n", encoding="utf-8")
             env = (f"export LOG='{log}' HAS='{state}' OUTDATED='{outdated}' PREFIX='{prefix}' "
                    f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}'\n")
-            out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\ninstall_node\n"
+            # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
+            out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\necho RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
                            "echo \"AFTER $(node --version 2>/dev/null || echo none)\"",
                            path=f"{first_dir}:{prefix / 'bin'}:{bin_dir}")
-            calls = log.read_text(encoding="utf-8").splitlines()
-            ran = [c for c in calls if not c.startswith(("brew list", "brew outdated", "brew --prefix"))]
+            logged = log.read_text(encoding="utf-8").splitlines()
+            mark = logged.index("brew RUN") if "brew RUN" in logged else len(logged)
+            reads = ("brew list", "brew outdated", "brew --prefix")
+            plan_changed = [c for c in logged[:mark] if not c.startswith(reads)]
+            calls = logged[mark + 1:]
+            ran = [c for c in calls if not c.startswith(reads)]
             planned = next((l for l in out.splitlines() if l.startswith("PLAN ")), "")
+            run_said = out.split("\nRUN\n", 1)[1] if "\nRUN\n" in out else ""
             at = 0                              # the calls that must run, in this order
             for c in calls:
                 if at < len(must) and c == must[at]:
                     at += 1
-            good = (rc == 0 and plan in planned and says in out and f"AFTER {final}" in out
+            good = (rc == 0 and not plan_changed and plan in planned and says in run_said and f"AFTER {final}" in out
                     and at == len(must)
                     and not any(w in c for c in ran for w in must_not))
             check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
