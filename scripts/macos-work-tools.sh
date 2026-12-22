@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:22Z"
+SCRIPT_VERSION="2026-12-22T02:54Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -1013,7 +1013,9 @@ summary() {
   if [[ -z "$(git config --global user.email 2>/dev/null)" ]]; then
     echo "  - Set your Git email: git config --global user.email \"you@example.com\""
   fi
-  if [[ "$INSTALL_DEV" == true ]]; then
+  # Only with the AWS CLI on PATH, as Windows does: a failed install must not be followed by an
+  # instruction to run it (#229).
+  if [[ "$INSTALL_DEV" == true ]] && has_command aws; then
     echo "  - Run 'aws configure' to set up AWS credentials"
   fi
   echo ""

@@ -313,6 +313,37 @@ def main() -> int:
                 check("  npm ............... not found\n" in out and "SURVIVED" in out,
                       "with node but no npm, the row says not found")
 
+    # ---- "Run 'aws configure'" only when the AWS CLI is there to run (#229) ----
+    # The Developer profile's next step, taken from the script and run with INSTALL_DEV=true, once
+    # without an aws on PATH (its install failed) and once with a stub. Windows already checks.
+    step = re.compile(r'^  if \[\[ "\$INSTALL_DEV" == true \]\][^\n]*\n'
+                      r"    echo \"  - Run 'aws configure'[^\n]*\n  fi\n", re.M)
+    source = ROOT / "scripts" / "macos-work-tools.sh"
+    print("\nmacos-work-tools.sh :: the 'aws configure' next step (#229)")
+    blocks = step.findall(source.read_text(encoding="utf-8"))
+    check(len(blocks) == 1, f"one 'aws configure' next step (found {len(blocks)})")
+    for with_aws in (False, True) if len(blocks) == 1 else ():
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            b = tmp / "bin"
+            b.mkdir()
+            if with_aws:
+                (b / "aws").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                (b / "aws").chmod(0o755)
+            harness = ("#!/usr/bin/env bash\nset -euo pipefail\nINSTALL_DEV=true\n"
+                       + extract(source, "has_command") + "\n" + blocks[0] + "echo SURVIVED\n")
+            h = tmp / "h.sh"
+            h.write_text(harness, encoding="utf-8")
+            p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                               env={**base_env(), "PATH": str(b), "HOME": str(tmp)})
+            out = p.stdout + p.stderr
+        said = "Run 'aws configure'" in out
+        if with_aws:
+            check(said and "SURVIVED" in out, "with the AWS CLI, it says to run aws configure")
+        else:
+            check(not said and "SURVIVED" in out and p.returncode == 0,
+                  "without the AWS CLI, it doesn't, and the run carries on")
+
     print()
     if failures:
         print(f"FAILED: {len(failures)} check(s)")
