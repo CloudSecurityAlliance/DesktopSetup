@@ -6203,6 +6203,16 @@ def on_term(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def sweep_after_case(passed):
+    """The last sweep of a case. A stop signal waits until it is done (#202); a case that failed
+    may have left its own descendants, so those go too."""
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        end_sessions(descendants=not passed)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
 def on_case_alarm(signum, frame):
     # Before the case unwinds: its temporary folder can't be removed while something writes to it (#202).
     try:
@@ -6213,7 +6223,9 @@ def on_case_alarm(signum, frame):
 
 # The session of every shell a Rig started in the case now running. A process that leaves its group,
 # or is orphaned when the shell exits, still belongs to the shell's session, so this is how it is found
-# (#202). When the case ends, whatever is left in them is stopped and they are forgotten.
+# (#202). When the case ends, whatever is left in them is stopped and they are forgotten. Not found:
+# a process the case starts itself, outside any Rig, once it is orphaned; for one, when a stop signal
+# makes subprocess.run kill the shell it waits on, whatever that shell had started is orphaned.
 RIG_SESSIONS = set()
 
 
@@ -6352,7 +6364,7 @@ def run_cases(only=None):
                 print(f"  FAIL  {c.__name__}: unexpected error")
                 print("        " + traceback.format_exc().replace("\n", "\n        "))
             finally:
-                end_sessions(descendants=not passed)  # a case that failed may have left its own
+                sweep_after_case(passed)
     finally:
         signal.signal(signal.SIGALRM, previous)
         signal.signal(signal.SIGTERM, previous_term)
@@ -6517,7 +6529,31 @@ def leftovers_self_test():
     folder goes, and the sweep when a case ends. Take one out and another may still clean up, so a
     fixture can pass without it. Each was checked by taking it out together with the last two."""
     return all([stuck_fixture(*f) for f in STUCK_FIXTURES] + [interrupted_sweep_keeps_sessions(),
-                                                               rig_shell_takes_signals()])
+                                                               rig_shell_takes_signals(),
+                                                               last_sweep_finishes_first()])
+
+
+def last_sweep_finishes_first():
+    """A SIGTERM during a case's last sweep stops the runner only once the sweep is done."""
+    real, done = globals()["end_sessions"], []
+
+    def sweep(descendants=False):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+        done.append(descendants)
+    globals()["end_sessions"] = sweep
+    previous = signal.signal(signal.SIGTERM, on_term)
+    code = None
+    try:
+        sweep_after_case(False)
+    except SystemExit as e:
+        code = e.code
+    finally:
+        globals()["end_sessions"] = real
+        signal.signal(signal.SIGTERM, previous)
+    ok = done == [True] and code == 143
+    print(f"  {'ok  ' if ok else 'FAIL'}  a stop signal during the last sweep waits for it (exit {code})")
+    return ok
 
 
 def interrupted_sweep_keeps_sessions():
@@ -6526,7 +6562,10 @@ def interrupted_sweep_keeps_sessions():
     RIG_SESSIONS.clear()
     RIG_SESSIONS.add(999999)  # beyond any process number in use: nothing real is touched
 
+    called = []
+
     def cut_short(*args, **kw):
+        called.append(True)
         raise KeyboardInterrupt
     globals()["stop_all"] = cut_short
     try:
@@ -6535,7 +6574,7 @@ def interrupted_sweep_keeps_sessions():
         pass
     finally:
         globals()["stop_all"] = real
-    kept = RIG_SESSIONS == {999999}
+    kept = called == [True] and RIG_SESSIONS == {999999}
     RIG_SESSIONS.clear()
     RIG_SESSIONS.update(saved)
     print(f"  {'ok  ' if kept else 'FAIL'}  a sweep cut short keeps the sessions it hadn't stopped")
@@ -6545,8 +6584,8 @@ def interrupted_sweep_keeps_sessions():
 def rig_shell_takes_signals():
     """The signals blocked while a Rig starts are not blocked in its shell: SIGTERM still ends it."""
     with rig_dir() as t:
-        _, out, _ = Rig(t).run(MAC_ENTRY[0], "kill -TERM $$; echo survived", timeout=20)
-    ok = "survived" not in out
+        code, out, _ = Rig(t).run(MAC_ENTRY[0], "echo started; kill -TERM $$; echo survived", timeout=20)
+    ok = "started" in out and "survived" not in out and code != 0
     print(f"  {'ok  ' if ok else 'FAIL'}  a Rig's shell is not left blocking SIGTERM")
     return ok
 
@@ -6583,7 +6622,7 @@ def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text)
     groups = {name: group for name, (_pid, group) in ids.items()}
     # What makes it a test: each started, as its own process, and some outside the shell's group.
     names = sorted(re.findall(r"\bw ([\w-]+)", STARTS[which]) + (["direct"] if how == "child" else []))
-    shaped = (started == names and len({pid for pid, _ in ids.values()}) == len(names)
+    shaped = (names and started == names and len({pid for pid, _ in ids.values()}) == len(names)
               and ("own-group" not in groups or groups["own-group"] != groups["child"])
               and ("orphan" not in groups or groups["orphan"] != groups["child"])
               and ("child" not in groups or "shell" not in groups or groups["shell"] == groups["child"])
