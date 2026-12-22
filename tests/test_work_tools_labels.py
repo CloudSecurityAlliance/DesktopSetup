@@ -121,9 +121,11 @@ def problems(text: str, pester: str) -> list[str]:
         if n != 1:
             found.append(f"{where}: {line!r} shown {n} times, not once")
 
-    # `read` is wrapped to mark, among the lines shown, where the menu asked for its answer.
+    # `read` is wrapped to mark, among the lines shown, where the menu asked for its answer: only
+    # a read that prompts (-p), so a read that parses data, as `IFS=: read` does, is left alone.
     prompt = "<<the profile prompt>>"
-    menu = render(text, f'read() {{ echo "{prompt}"; builtin read "$@"; }}; select_profile', {},
+    wrapper = f'read() {{ case " $* " in *" -p "*) echo "{prompt}" ;; esac; builtin read "$@"; }}'
+    menu = render(text, f"{wrapper}; select_profile", {},
                   stdin="1\n1\n")  # a second answer, so a menu that asks twice is judged by its order
     once(menu, want["core"], "the menu")
     once(menu, want["dev"], "the menu")
