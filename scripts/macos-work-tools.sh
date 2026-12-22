@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T21:03Z"
+SCRIPT_VERSION="2026-12-22T00:59Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -656,13 +656,21 @@ install_node() {
   #   - npm's global prefix is the Homebrew prefix in every one of those states, so wrangler,
   #     codex and gemini installed with `npm -g` keep working across the switch. Verified by
   #     installing wrangler first and checking it still ran afterwards.
-  # The unversioned formula is removed rather than merely left unlinked: `brew upgrade` in
-  # macos-update.sh upgrades and relinks whatever is installed, so leaving it would flip the
-  # machine back to Current on the next update run, silently.
+  # Homebrew's unversioned node is kept, never removed (#228). It may be the user's choice,
+  # and other formulae can depend on it: removing it regardless of them broke them, and
+  # the next `brew upgrade` put it back as their dependency anyway. So it is kept when it meets
+  # the floor and upgraded when it doesn't, and node@24 is never force-linked over it.
   if brew list --formula node >/dev/null 2>&1; then
-    info "Replacing the unversioned Homebrew Node.js with the LTS line (node@24)"
-    brew uninstall --ignore-dependencies node >/dev/null 2>&1 \
-      || warn "Could not remove the unversioned node formula; continuing"
+    local brew_node major
+    brew_node="$(brew list --versions node 2>/dev/null | awk '{print $NF}')" || brew_node=""
+    major="${brew_node%%.*}"
+    if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= CSA_NODE_MIN )); then
+      info "Node.js already installed (Homebrew's node ${brew_node}); kept"
+    else
+      info "Upgrading Homebrew's node ${brew_node:-(version unknown)}: Wrangler needs v${CSA_NODE_MIN} or later"
+      brew upgrade node || warn "Could not upgrade Node.js; continuing with the installed version"
+    fi
+    return 0
   fi
 
   if brew list --formula node@24 >/dev/null 2>&1; then

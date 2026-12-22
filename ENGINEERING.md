@@ -380,9 +380,11 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   after a successful install there is **no `node` on PATH at all** until
   `brew link --overwrite --force node@24` runs, which is required, not defensive. And npm's
   global prefix is the Homebrew prefix in every state, so `wrangler`, `codex` and `gemini`
-  installed with `npm -g` survive the switch. The unversioned formula is **removed**, not
-  unlinked, because `brew upgrade` would otherwise relink it and flip the machine back to
-  Current between runs.
+  installed with `npm -g` survive the switch. **Homebrew's unversioned `node` is kept**
+  ([#228](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/228)): it is upgraded
+  only if it is below `CSA_NODE_MIN`, and `node@24` is never force-linked over it. Removing it
+  with `--ignore-dependencies` broke formulae that depend on it (`mongosh`, for one), and the
+  next `brew upgrade` put it back as their dependency anyway.
 - **npm updates only what npm installed; npm itself belongs to Node's installer**
   ([#153](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/153)). The force-link
   makes every file under `lib/node_modules/npm/` a symlink into the read-only keg, and npm's
