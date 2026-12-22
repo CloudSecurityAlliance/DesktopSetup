@@ -7,7 +7,7 @@
 #
 # Join-Labels, Select-Profile, Show-Summary and the two app lists are taken from the shipping
 # script's syntax tree. The menu and the summary are rendered, and what they print is read
-# from the information stream Write-Host writes to (6), not from a mock of Write-Host, so a
+# from the information stream Write-Host writes to (6), as the console shows it, so a
 # line that is never shown - not printed, printed only sometimes, or printed and suppressed -
 # fails here whatever the source says. What they call is replaced; a new helper either
 # function starts calling fails here as "not recognized", not silently.
@@ -47,11 +47,25 @@ BeforeAll {
     function Invoke-NativeCapture { param([scriptblock]$Command) }
     function Invoke-NativeOutput { param([scriptblock]$Command) }
 
-    # The lines a function showed: its Write-Host output, as the console would get it.
+    # The lines a function showed, as the console would: only Write-Host's records (tagged
+    # PSHOST; Write-Information's are hidden by default), and a -NoNewline write joined to the
+    # next one, as it would be on screen.
     function script:Get-Shown {
         param([scriptblock]$Run)
-        @(& $Run 6>&1 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
-            ForEach-Object { "$($_.MessageData)" })
+        $lines = New-Object System.Collections.Generic.List[string]
+        $pending = ''
+        foreach ($record in @(& $Run 6>&1)) {
+            if ($record -isnot [System.Management.Automation.InformationRecord]) { continue }
+            if ($record.Tags -notcontains 'PSHOST') { continue }
+            $pending += "$($record.MessageData)"
+            if (-not ($record.MessageData -is [System.Management.Automation.HostInformationMessage] -and
+                      $record.MessageData.NoNewLine)) {
+                $lines.Add($pending)
+                $pending = ''
+            }
+        }
+        if ($pending) { $lines.Add($pending) }
+        return ,$lines.ToArray()
     }
 
     $script:CoreSignIn = '  - Sign in to 1Password, Slack, Zoom, Google Chrome, and Microsoft Office'
@@ -80,25 +94,28 @@ Describe 'The work tools name their apps as macOS does (#229)' {
     # Each expected line is matched exactly once and case-sensitively: Pester's -Contain ignores case.
     It 'shows the menu with the apps named, ordered and joined as macOS does' {
         $shown = Get-Shown { Select-Profile }
-        @($shown | Where-Object { $_ -ceq '  1) Core - 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI' }).Count |
-            Should -Be 1 -Because 'the menu shows the core profile once'
-        @($shown | Where-Object { $_ -ceq '  2) Core + Developer - adds VS Code, AWS CLI, Wrangler' }).Count |
-            Should -Be 1 -Because 'the menu shows the developer profile once'
+        $core = '  1) Core - 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI'
+        $dev = '  2) Core + Developer - adds VS Code, AWS CLI, Wrangler'
+        @($shown | Where-Object { $_ -ceq $core }).Count | Should -Be 1 -Because 'the menu shows the core profile once, on its own line'
+        @($shown | Where-Object { $_ -ceq $dev }).Count | Should -Be 1 -Because 'the menu shows the developer profile once, on its own line'
+        [array]::IndexOf($shown, $core) | Should -BeLessThan ([array]::IndexOf($shown, $dev)) -Because 'option 1 comes first'
     }
 
-    It 'tells <Profile> users, <Gh>, to sign in to every core app, joined as macOS does' -ForEach @(
-        @{ Profile = 'Core';      Dev = $false; Gh = 'without gh' }
-        @{ Profile = 'Core';      Dev = $false; Gh = 'with gh' }
-        @{ Profile = 'Developer'; Dev = $true;  Gh = 'without gh' }
-        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh' }
+    It 'tells <Profile> users, <Gh> and <Editor>, to sign in to every core app, joined as macOS does' -ForEach @(
+        @{ Profile = 'Core';      Dev = $false; Gh = 'without gh'; Editor = 'VS Code installed' }
+        @{ Profile = 'Core';      Dev = $false; Gh = 'with gh';    Editor = 'VS Code missing' }
+        @{ Profile = 'Developer'; Dev = $true;  Gh = 'without gh'; Editor = 'VS Code installed' }
+        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh';    Editor = 'VS Code missing' }
+        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh';    Editor = 'VS Code installed' }
     ) {
         $script:InstallDev = $Dev
         if ($Gh -eq 'with gh') { Mock Has-Command { $Name -eq 'gh' } }
-        Mock Test-WingetInstalled { $Id -eq 'Microsoft.VisualStudioCode' }
+        $vsCode = $Editor -eq 'VS Code installed'
+        if ($vsCode) { Mock Test-WingetInstalled { $Id -eq 'Microsoft.VisualStudioCode' } }
         $shown = Get-Shown { Show-Summary }
         @($shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because 'the next steps name every core app once'
-        $editor = @($shown | Where-Object { $_ -ceq '  VS Code ........... installed' }).Count
-        $editor | Should -Be ([int]$Dev) -Because 'the developer summary calls the editor VS Code'
+        $editorLines = @($shown | Where-Object { $_ -ceq '  VS Code ........... installed' }).Count
+        $editorLines | Should -Be ([int]($Dev -and $vsCode)) -Because 'only the developer summary reports the editor, as VS Code, and only when it is installed'
     }
 
     It 'joins one app, or none, and skips a missing entry, even under strict mode' {
