@@ -57,7 +57,8 @@ def _posix_bash() -> str:
 
 BASH = _posix_bash()
 
-# $PREFIX: what `brew --prefix` says (empty: it fails). $HAS_BREW: brew is found before the run.
+# $PREFIX: what `brew --prefix` says (empty: it fails). $HAS_BREW: brew is there; empty, it isn't
+# until ensure_brew_in_path, as on a fresh Mac.
 # $ARCH: what `uname -m` says.
 STUBS = r"""
 info()    { printf '==> %s\n' "$*"; }
@@ -67,6 +68,7 @@ abort()   { printf 'Error: %s\n' "$*"; exit 1; }
 plan_line() { printf "  %-22s %s\n" "$1" "$2"; }
 has_command() { [[ "$1" == brew && -n "${HAS_BREW-}" ]]; }
 brew() {
+  [[ -n "${HAS_BREW-}" ]] || return 127
   case "$1" in
     --prefix) if [[ -n "${PREFIX-}" ]]; then echo "$PREFIX"; else return 1; fi ;;
     *) return 0 ;;
@@ -114,12 +116,14 @@ def _plan_row(text: str, name: str) -> str:
 
 
 def _row_at_top_level(text: str, name: str) -> bool:
-    """Whether preflight's Homebrew-on-PATH row runs on every plan: no if, case or loop is open
-    before it. _plan_row runs the row alone, so a condition around it would go unseen."""
+    """Whether preflight's Homebrew-on-PATH row runs on every plan: no if, case, loop or { } group
+    is open before it. _plan_row runs the row alone, so a condition around it would go unseen."""
     body = _block(text, "preflight() {", name)
-    before = body[:body.index("\n  local brew_rc")]
+    before = body[body.index("\n") + 1:body.index("\n  local brew_rc")]  # after preflight's own {
     opened = len(re.findall(r"^\s*(?:if|case|for|while|until)\b", before, re.M))
+    opened += len(re.findall(r"\{\s*$", before, re.M))
     closed = len(re.findall(r"(?:^\s*|;\s*)(?:fi|esac|done)\b", before, re.M))
+    closed += len(re.findall(r"^\s*\}\s*;?\s*$", before, re.M))
     return opened == closed
 
 
@@ -452,6 +456,8 @@ def self_test() -> bool:
          '    brew update || warn "brew update failed; continuing"\n'),
         ("not run after installing Homebrew", "  ensure_brew_in_path\n  csa_persist_brew_shellenv\n}\n",
          "  ensure_brew_in_path\n}\n"),
+        ("run before a fresh Homebrew is on PATH", "  ensure_brew_in_path\n  csa_persist_brew_shellenv\n}\n",
+         "  csa_persist_brew_shellenv\n  ensure_brew_in_path\n}\n"),
         ("the user's setup not looked for",
          '    if csa_file_names_dir "$f" "$prefix/bin"; then return 0; fi\n', "    :\n"),
         ("comments counted as a setup", 'sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); ', ""),
@@ -546,6 +552,8 @@ def self_test() -> bool:
         if row:
             runs.append(("the plan's row only when Homebrew is found", name, row.group(0),
                          "  if has_command brew; then\n" + row.group(0) + "  fi\n"))
+            runs.append(("the plan's row in a group only when Homebrew is found", name, row.group(0),
+                         "  has_command brew && {\n" + row.group(0) + "  }\n"))
     ok = True
     for label, name, old, new in runs:
         text = texts[name]
