@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:57Z"
+SCRIPT_VERSION="2026-12-22T00:36Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in sync_plugin_marketplaces() regardless of whether
@@ -515,7 +515,7 @@ sync_plugin_marketplaces() {
     done
 
     if [[ ${#added[@]} -gt 0 ]]; then
-      success "Registered new CSA plugin marketplaces:"
+      success "Registered Claude Code plugin marketplaces:"
       printf '  + %s\n' "${added[@]}"
     fi
     if [[ ${#failed[@]} -gt 0 ]]; then

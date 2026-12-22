@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T23:03Z"
+SCRIPT_VERSION="2026-12-22T00:36Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -1821,7 +1821,7 @@ sync_plugin_marketplaces() {
     done
 
     if [[ ${#added[@]} -gt 0 ]]; then
-      success "Registered new plugin marketplaces:"
+      success "Registered Claude Code plugin marketplaces:"
       printf '  + %s\n' "${added[@]}"
     fi
     if [[ ${#failed[@]} -gt 0 ]]; then
