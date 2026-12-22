@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T16:02Z"
+$ScriptVersion = "2026-12-22T16:22Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -743,10 +743,13 @@ function Install-Plugins {
             $added += $repo
             $marketUsable[$market] = $true
         } else {
+            $out = if ($result.Output) { $result.Output } else { '<no output>' }
             $failed += [pscustomobject]@{
                 What   = "marketplace $repo"
-                Output = if ($result.Output) { $result.Output } else { '<no output>' }
+                Output = $out
             }
+            Write-Host "  ! marketplace $repo"
+            Write-Host "      $out"
         }
     }
 

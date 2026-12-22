@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T16:02Z"
+SCRIPT_VERSION="2026-12-22T16:22Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -2391,6 +2391,7 @@ install_plugins() {
     else
       failed+=("marketplace $repo")
       failed_errs+=("${CSA_ADD_ERR:-<no output>}")
+      printf '  ! %s\n      %s\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"
     fi
   done < <(printf '%s\n%s\n' "$public_list" "$internal_list" | plugin_list_entries)
 

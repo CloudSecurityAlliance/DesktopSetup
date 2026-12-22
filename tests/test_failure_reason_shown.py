@@ -53,7 +53,9 @@ CLAUDE = """#!/bin/sh
 echo "$*" >> "$CALLS"
 case "$*" in
   "mcp list"*|"plugin list"*) exit 0 ;;
-  "plugin marketplace list"*) echo "  claude-plugins-official  Source: GitHub (anthropics/claude-plugins-official)"; exit 0 ;;
+  "plugin marketplace list"*)
+    [ "$MARKETS" = none ] || echo "  claude-plugins-official  Source: GitHub (anthropics/claude-plugins-official)"
+    exit 0 ;;
 esac
 n=$(wc -l < "$CALLS" | tr -d ' ')
 case "$STREAM" in
@@ -85,13 +87,13 @@ def function(text: str, name: str) -> str:
     return match.group(0)
 
 
-def run(text: str, call: str, stream: str, gitconfig: str = "") -> str:
+def run(text: str, call: str, stream: str, gitconfig: str = "", markets: str = "") -> str:
     """Everything the call printed, both streams, after the extracted functions are defined."""
     with tempfile.TemporaryDirectory(prefix="csa-reason-") as t:
         root = pathlib.Path(t).resolve()
         (root / "bin").mkdir()
         for name, body in (("claude", CLAUDE), ("gh", GH), ("curl", CURL)):
-            (root / "bin" / name).write_text(body, encoding="utf-8")
+            (root / "bin" / name).write_bytes(body.encode("utf-8"))
             (root / "bin" / name).chmod(0o755)
         (root / "gitconfig").write_text(gitconfig, encoding="utf-8")
         (root / "calls").touch()
@@ -106,7 +108,7 @@ def run(text: str, call: str, stream: str, gitconfig: str = "") -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CSA_"))}
         env.update({"PATH": f"{root}/bin{os.pathsep}{os.environ['PATH']}", "HOME": str(root),
                     "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
-                    "CALLS": str(root / "calls"), "STREAM": stream})
+                    "CALLS": str(root / "calls"), "STREAM": stream, "MARKETS": markets})
         r = subprocess.run([BASH, "-c", script], env=env, cwd=root, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         out = r.stdout.decode()
@@ -118,7 +120,7 @@ def the_mcp_registration_shows_its_reason(texts: dict) -> None:
     for name, text in texts.items():
         for stream in STREAMS:
             out = run(text, "setup_csa_mcp_server", stream)
-            expect("WARN Failed to register" in out and "reason 2: mcp add refused" in out,
+            expect("Failed to register Claude Code MCP server 'csa-mcp':\n      reason 2: mcp add refused\n" in out,
                    f"{name}: reason on {stream}: {out}")
         out = run(text, "setup_csa_mcp_server", "none")
         expect("      <no output>\n" in out, f"{name}: no reason: {out}")
@@ -143,6 +145,11 @@ def a_plugin_install_shows_its_reason(texts: dict) -> None:
                    f"{name}: on {stream}: {out}")
         out = run(text, "install_plugins", "none")
         expect("  ! demo@claude-plugins-official\n      <no output>\n" in out, f"{name}: no reason: {out}")
+        # A marketplace that can't be added is reported with its reason too, not only counted.
+        for stream in STREAMS:
+            out = run(text, "install_plugins", stream, markets="none")
+            expect("  ! marketplace anthropics/claude-plugins-official\n"
+                   "      reason 3: plugin marketplace refused\n" in out, f"{name}: marketplace on {stream}: {out}")
 
 
 CASES = (the_mcp_registration_shows_its_reason, a_marketplace_add_keeps_its_reason,
@@ -150,6 +157,8 @@ CASES = (the_mcp_registration_shows_its_reason, a_marketplace_add_keeps_its_reas
 MUTATIONS = (
     (the_mcp_registration_shows_its_reason, "the MCP registration keeps stderr only",
      '"$CSA_MCP_URL" 2>&1)"', '"$CSA_MCP_URL" 2>&1 >/dev/null)"'),
+    (the_mcp_registration_shows_its_reason, "the MCP registration lets stderr through",
+     '"$CSA_MCP_URL" 2>&1)"', '"$CSA_MCP_URL")"'),
     (a_marketplace_add_keeps_its_reason, "the first marketplace add keeps stderr only",
      'CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1)"',
      'CSA_ADD_ERR="$(claude plugin marketplace add "$1" 2>&1 >/dev/null)"'),
@@ -162,6 +171,8 @@ MUTATIONS = (
     (a_plugin_install_shows_its_reason, "a plugin install keeps stdout only",
      'inst_err="$(claude plugin install "$plugin" 2>&1)"',
      'inst_err="$(claude plugin install "$plugin" 2>/dev/null)"'),
+    (a_plugin_install_shows_its_reason, "a failed marketplace is only counted",
+     """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""", ""),
     (a_plugin_install_shows_its_reason, "the old placeholder",
      '"${inst_err:-<no output>}"', '"${inst_err:-<no stderr output>}"'),
 )
