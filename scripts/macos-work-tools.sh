@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T04:14Z"
+SCRIPT_VERSION="2026-12-22T04:21Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -739,7 +739,7 @@ install_node() {
   # Removing Homebrew's node with --ignore-dependencies broke the formulae that need it, and the
   # next `brew upgrade` put it back as their dependency anyway; force-linking node@24 took a
   # working Node's place (#228). Windows keeps a Node that meets the floor the same way.
-  local action outdated linked
+  local action outdated linked was_linked
   action="$(node_action)" || action=""
   case "$action" in
     keep)
@@ -747,22 +747,22 @@ install_node() {
         # `brew outdated NAME` exits 1 when NAME is outdated, so read what it prints, not its status.
         outdated="$(brew outdated node@24 2>/dev/null)" || true
         if [[ "$outdated" == *node@24* ]]; then
+          # Whether Homebrew's bin/node is node@24's own link, asked before the upgrade can drop it.
+          linked="$(brew --prefix 2>/dev/null)/bin/node" || linked=""
+          was_linked=""
+          if [[ -n "$linked" && "$(readlink "$linked" 2>/dev/null)" == *Cellar/node@24/* ]]; then
+            was_linked=1
+          fi
           info "Upgrading Node.js (node@24)"
           # An out-of-date Node is not a reason to stop the whole installer.
           brew upgrade node@24 || warn "Could not upgrade Node.js; continuing with the installed version"
           # The upgrade may have moved node and npm: forget the paths bash cached for them (preflight
           # ran npm), or `command -v` reports one that is gone.
           hash -r
-          # An upgrade that drops node@24's link leaves no node at all (#81), or one further down
-          # PATH; put it back unless what's left meets the floor and has its npm, which the npm
-          # tools need (#235). Never over a node in Homebrew's bin that isn't one of its links, such
-          # as an Intel Mac's .pkg Node in /usr/local/bin: --overwrite would replace it (#228).
-          linked="$(brew --prefix 2>/dev/null)/bin/node" || linked=""
-          if node_meets_floor && has_command npm; then
-            :
-          elif [[ -e "$linked" && "$(readlink "$linked" 2>/dev/null)" != *Cellar/* ]]; then
-            warn "node@24's upgrade left no npm on PATH, and linking it would replace $linked, which isn't Homebrew's; it is left as it is. To use node@24 instead, run: brew link --overwrite --force node@24"
-          else
+          # An upgrade that drops node@24's link leaves no node there (#81), and the npm tools lose
+          # its npm with it (#235). Put back that link and only that one: never in place of another
+          # Node or a newer Homebrew one, which --overwrite would replace (#228).
+          if [[ -n "$was_linked" && ! -e "$linked" ]]; then
             brew link --overwrite --force node@24 >/dev/null 2>&1 \
               || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
           fi

@@ -216,7 +216,7 @@ def main() -> int:
     # upgrade instead removes the old keg's directory, $LATER, which was on PATH.
     brew = """#!/bin/sh
 echo "brew $*" >> "$LOG"
-put() { mkdir -p "$PREFIX/Cellar/n/$1/bin"; for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/Cellar/n/$1/bin/$t"; chmod 755 "$PREFIX/Cellar/n/$1/bin/$t"; ln -sf "../Cellar/n/$1/bin/$t" "$PREFIX/bin/$t"; done; }
+put() { k=node; case "$1" in v24.*) k=node@24;; esac; mkdir -p "$PREFIX/Cellar/$k/$1/bin"; for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/Cellar/$k/$1/bin/$t"; chmod 755 "$PREFIX/Cellar/$k/$1/bin/$t"; ln -sf "../Cellar/$k/$1/bin/$t" "$PREFIX/bin/$t"; done; }
 has() { case " $(tr '\\n' ' ' < "$HAS") " in *" $1 "*) return 0;; *) return 1;; esac; }
 case "$*" in
   "--prefix") echo "$PREFIX";;
@@ -225,7 +225,7 @@ case "$*" in
   "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
   "link node") [ -L "$PREFIX/bin/node" ] || has node:recorded || put "$BREW_NODE_AFTER";;   # a keg linked, or recorded as linked, is left as it is
   "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
-  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/n/v24.*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
+  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/node@24/*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
   "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ "$UPGRADE_DROPS_LINK" = keg ]; then rm -f "$LATER/node" "$LATER/npm"; elif [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
 esac
 exit 0
@@ -294,7 +294,12 @@ exit 0
         ("an Intel Mac's .pkg Node 22 in Homebrew's bin, npm only from an outdated node@24 keg the upgrade removes",
          "node@24", "node@24", "later:v24.1.0", "nonpm:pkg:v22.3.0", "", "keg", True,
          "kept", ["brew upgrade node@24"], ["brew link", "uninstall", "brew install"],
-         "WARN node@24's upgrade left no npm on PATH", "v22.3.0"),
+         "kept", "v22.3.0"),
+        # Homebrew's bin/node is the unversioned node 26's link, without npm; npm came from the old keg.
+        ("Homebrew's node 26 linked without npm, npm only from an outdated node@24 keg the upgrade removes",
+         "node@24", "node@24", "later:v24.1.0", "nonpm:v26.15.0", "", "keg", True,
+         "kept", ["brew upgrade node@24"], ["brew link", "uninstall", "brew install"],
+         "kept", "v26.15.0"),
         # Homebrew still records the keg as linked, so `brew link` does nothing for it (node:recorded).
         ("Homebrew's node recorded as linked, its node and npm links gone", "node node:recorded", "", None, None, "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
@@ -309,6 +314,7 @@ exit 0
              "Homebrew's node recorded as linked, its node and npm links gone": "unsure",
              "node@24 outdated and supplying npm, its upgrade drops the link, a Node 22 without npm behind it": "there"}
     seen: list[str] = []
+    fast = 0
     for what, has, outdated, first, linked, after, drops, npm, plan, must, must_not, says, final in cases:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -332,13 +338,14 @@ exit 0
                 plain = d in (first_dir, later_dir) or version.startswith("pkg:")
                 version = version.removeprefix("pkg:")
                 # Homebrew links into its Cellar; anything else is a plain file.
-                where = d if plain else prefix / "Cellar" / "n" / version / "bin"
+                keg = "node@24" if version.startswith("v24.") else "node"   # Homebrew's Cellar/<formula>/<version>
+                where = d if plain else prefix / "Cellar" / keg / version / "bin"
                 where.mkdir(parents=True, exist_ok=True)
                 for tool in ("node", "npm") if with_npm else ("node",):
                     (where / tool).write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
                     (where / tool).chmod(0o755)
                     if not plain:
-                        os.symlink(f"../Cellar/n/{version}/bin/{tool}", d / tool)
+                        os.symlink(f"../Cellar/{keg}/{version}/bin/{tool}", d / tool)
             log, state = root / "log", root / "has"
             log.write_text("", encoding="utf-8")
             state.write_text(has + "\n", encoding="utf-8")
@@ -347,12 +354,15 @@ exit 0
             # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
             # NPMPLAN is the plan's forecast (#235), NPMAFTER what install_node left.
             out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\n"
+                           "echo \"NPMBEFORE $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"\n"
+                           "echo \"brew FORECAST\" >> \"$LOG\"\n"
                            "echo \"NPMPLAN $(npm_forecast)\"\n"
                            # Preflight runs `npm list -g` in this shell, so bash has cached npm's path
                            # (its node calls run in subshells, which cache nothing here).
                            "npm --version >/dev/null 2>&1 || true\n"
                            "echo RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
-                           # What is really there afterwards, not what bash remembers.
+                           # What the npm tools' own check sees next, then what is really there.
+                           "echo \"NPMSEEN $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"\n"
                            "hash -r\n"
                            "echo \"AFTER $(node --version 2>/dev/null || echo none)\"\n"
                            "echo \"NPMAFTER $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"",
@@ -360,7 +370,12 @@ exit 0
             logged = log.read_text(encoding="utf-8").splitlines()
             mark = logged.index("brew RUN") if "brew RUN" in logged else len(logged)
             reads = ("brew list", "brew outdated", "brew --prefix")
-            plan_changed = [c for c in logged[:mark] if not c.startswith(reads)]
+            plan_changed = [c for c in logged[:mark] if not c.startswith(reads) and c != "brew FORECAST"]
+            fmark = logged.index("brew FORECAST") if "brew FORECAST" in logged else mark
+            if "NPMBEFORE there" in out:
+                check(logged[fmark + 1:mark] == [], f"{what}: with npm on PATH, the forecast asks Homebrew nothing "
+                                                     f"(asked {logged[fmark + 1:mark]})")
+                fast += 1
             calls = logged[mark + 1:]
             ran = [c for c in calls if not c.startswith(reads)]
             planned = next((l for l in out.splitlines() if l.startswith("PLAN ")), "")
@@ -382,10 +397,13 @@ exit 0
                 check(forecast == result or (forecast == "unsure" and result in ("there", "missing")),
                       f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
                 forecasts.append(forecast)
+            seen_npm = next((l[8:] for l in out.splitlines() if l.startswith("NPMSEEN ")), "?")
+            check(seen_npm == result, f"{what}: after install_node the run sees npm {seen_npm}, and it is {result}")
             if what in exact:
                 check(forecast == exact[what], f"{what}: the forecast is exactly {exact[what]!r} (got {forecast!r})")
                 seen.append(what)
 
+    check(fast >= 5, f"the no-Homebrew-call forecast is checked in {fast} states with npm on PATH")
     check(sorted(seen) == sorted(exact), f"every state with one right forecast ran ({len(seen)} of {len(exact)})")
     # Not vacuous: every answer is forecast by some state.
     check(all(a in forecasts for a in ("there", "missing", "unsure")),
