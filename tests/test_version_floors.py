@@ -226,7 +226,8 @@ case "$*" in
   "link node") [ -L "$PREFIX/bin/node" ] || has node:recorded || put "$BREW_NODE_AFTER";;   # a keg linked, or recorded as linked, is left as it is
   "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
   "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/node@24/*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
-  "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ "$UPGRADE_DROPS_LINK" = keg ]; then rm -f "$LATER/node" "$LATER/npm"; elif [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
+  "link --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; for t in node npm; do if [ -e "$PREFIX/bin/$t" ]; then case "$(readlink "$PREFIX/bin/$t" 2>/dev/null)" in *Cellar/node@24/*) ;; *) echo "Error: Could not symlink bin/$t" >&2; exit 1;; esac; fi; done; has node@24 && put v24.9.0;;   # a file it doesn't own stops it, and nothing is linked
+  "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ "$UPGRADE_DROPS_LINK" = keg ]; then rm -f "$LATER/node" "$LATER/npm"; elif [ -n "$UPGRADE_DROPS_LINK" ]; then for t in node npm; do case "$(readlink "$PREFIX/bin/$t" 2>/dev/null)" in *Cellar/node@24/*) rm -f "$PREFIX/bin/$t";; esac; done; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
 esac
 exit 0
 """
@@ -243,9 +244,9 @@ exit 0
         ("node@24 linked and outdated", "node@24", "node@24", None, "v24.1.0", "", "", True,
          "kept; Homebrew's node@24 upgraded if outdated", ["brew upgrade node@24"], ["link", "uninstall"], "kept", "v24.9.0"),
         ("node@24 outdated, and its upgrade drops the link (#81)", "node@24", "node@24", None, "v24.1.0", "", "1", True,
-         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"], "kept", "v24.9.0"),
+         "kept", ["brew upgrade node@24", "brew link --force node@24"], ["uninstall"], "kept", "v24.9.0"),
         ("node@24's upgrade drops the link and relinking fails", "node@24", "node@24", None, "v24.1.0", "", "nolink", True,
-         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"],
+         "kept", ["brew upgrade node@24", "brew link --force node@24"], ["uninstall"],
          "WARN The Node.js first on PATH is", "none"),
         ("Homebrew's node 20 linked", "node", "node", None, "v20.1.0", "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
@@ -288,8 +289,12 @@ exit 0
          ["uninstall", "brew install"], "Upgrading and linking Node.js (node@24)", "v24.9.0"),
         ("node@24 outdated and supplying npm, its upgrade drops the link, a Node 22 without npm behind it",
          "node@24", "node@24", "later:v22.3.0", "v24.1.0", "", "1", False,
-         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall", "brew install"],
+         "kept", ["brew upgrade node@24", "brew link --force node@24"], ["uninstall", "brew install"],
          "kept", "v24.9.0"),
+        ("node@24 linked with an npm updated by `npm install -g npm`, its upgrade drops the node link, a Node 22 behind it",
+         "node@24", "node@24", "later:v22.3.0", "ownnpm:v24.1.0", "", "1", False,
+         "kept", ["brew upgrade node@24", "brew link --force node@24"], ["--overwrite", "uninstall", "brew install"],
+         "WARN Could not link node@24 without replacing files that aren't its own", "v22.3.0"),
         # An Intel Mac's .pkg Node sits in Homebrew's own bin; npm came from the old keg on PATH.
         ("an Intel Mac's .pkg Node 22 in Homebrew's bin, npm only from an outdated node@24 keg the upgrade removes",
          "node@24", "node@24", "later:v24.1.0", "nonpm:pkg:v22.3.0", "", "keg", True,
@@ -332,7 +337,7 @@ exit 0
             linked_npm = not (linked or "").startswith("nonpm:")
             first_at = later_dir if (first or "").startswith("later:") else first_dir
             for d, version, with_npm in ((first_at, (first or "").removeprefix("later:") or None, npm),
-                                         (prefix / "bin", (linked or "").removeprefix("nonpm:") or None, linked_npm)):
+                                         (prefix / "bin", (linked or "").removeprefix("nonpm:").removeprefix("ownnpm:") or None, linked_npm)):
                 if not version:
                     continue
                 plain = d in (first_dir, later_dir) or version.startswith("pkg:")
@@ -346,6 +351,10 @@ exit 0
                     (where / tool).chmod(0o755)
                     if not plain:
                         os.symlink(f"../Cellar/{keg}/{version}/bin/{tool}", d / tool)
+            if (linked or "").startswith("ownnpm:"):   # npm replaced by `npm install -g npm`: not Homebrew's
+                (prefix / "bin" / "npm").unlink()
+                (prefix / "bin" / "npm").write_text("#!/bin/sh\necho own-npm\n", encoding="utf-8")
+                (prefix / "bin" / "npm").chmod(0o755)
             log, state = root / "log", root / "has"
             log.write_text("", encoding="utf-8")
             state.write_text(has + "\n", encoding="utf-8")

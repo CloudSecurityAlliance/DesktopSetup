@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T04:21Z"
+SCRIPT_VERSION="2026-12-22T04:29Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -761,10 +761,12 @@ install_node() {
           hash -r
           # An upgrade that drops node@24's link leaves no node there (#81), and the npm tools lose
           # its npm with it (#235). Put back that link and only that one: never in place of another
-          # Node or a newer Homebrew one, which --overwrite would replace (#228).
+          # Node or a newer Homebrew one (#228). Without --overwrite, so a file in Homebrew's bin
+          # that isn't node@24's, such as an npm someone updated with `npm install -g npm`, stops
+          # the link instead of being replaced; Homebrew then links nothing.
           if [[ -n "$was_linked" && ! -e "$linked" ]]; then
-            brew link --overwrite --force node@24 >/dev/null 2>&1 \
-              || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+            brew link --force node@24 >/dev/null 2>&1 \
+              || warn "Could not link node@24 without replacing files that aren't its own; to replace them, run: brew link --overwrite --force node@24"
           fi
         fi
       fi
