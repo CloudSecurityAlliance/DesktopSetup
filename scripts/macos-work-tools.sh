@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:00Z"
+SCRIPT_VERSION="2026-12-22T02:22Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -794,9 +794,10 @@ install_npm_package() {
   # Usage: install_npm_package <label> <package> <bin>
   local label="$1" package="$2" bin="$3"
 
+  # Skip, and carry on: a `return 1` here ended the whole run under `set -e` (#232).
   if ! has_command npm; then
-    warn "npm not found; skipping $label"
-    return 1
+    warn "npm not found; skipping $label. Install Node.js with npm, then run this script again"
+    return 0
   fi
 
   # `install -g <pkg>@latest`, never `update -g <pkg>`: under Homebrew's node@24 the update
@@ -968,7 +969,7 @@ summary() {
   fi
   if has_command node; then
     echo "  Node.js ........... $(get_version node --version)"
-    echo "  npm ............... $(get_version npm --version)"
+    echo "  npm ............... $(get_version npm --version || true)$(has_command npm || echo "not found")"
   fi
   if has_command git; then
     echo "  Git ............... $(get_version git --version)"

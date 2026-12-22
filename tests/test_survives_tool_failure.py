@@ -101,8 +101,10 @@ TARGETS = [
 
 def extract(source: pathlib.Path, name: str) -> str:
     text = source.read_text(encoding="utf-8")
-    m = (re.search(rf"^{re.escape(name)}\(\) \{{.*?^\}}", text, re.S | re.M)
-         or re.search(rf"^{re.escape(name)}\(\) \{{.*\}}$", text, re.M))
+    # The one-line form first: the multi-line pattern, tried on a one-liner, runs on to the next
+    # line that starts with "}" and so takes the following function too (has_command took csa_npm).
+    m = (re.search(rf"^{re.escape(name)}\(\) \{{[^\n]*\}}$", text, re.M)
+         or re.search(rf"^{re.escape(name)}\(\) \{{.*?^\}}", text, re.S | re.M))
     if not m:
         raise SystemExit(f"could not find {name} in {source.name}")
     return m.group(0)
@@ -204,6 +206,112 @@ def main() -> int:
                            env={**base_env(), "PATH": f"{binm}:/usr/bin:/bin", "HOME": str(tmp)})
         check("SURVIVED" not in (p.stdout + p.stderr) and p.returncode == 1,
               f"unguarded version dies silently with exit 1 (got rc={p.returncode})")
+
+    # ---- a missing npm skips one tool, never the rest of the run (#232) ----
+    # Each path said "skipping" and then returned 1 from an unguarded call, so `set -e` ended
+    # the run there. PATH holds nothing, so no npm on the host can answer.
+    for script, call, tool in (("macos-ai-tools.sh", "install_codex", "Codex CLI"),
+                               ("macos-ai-tools.sh", "install_gemini", "Gemini CLI"),
+                               ("macos-work-tools.sh", 'install_npm_package "Wrangler" wrangler wrangler', "Wrangler")):
+        func = call.split()[0]
+        print(f"\n{script} :: {func} with no npm (#232)")
+        source = ROOT / "scripts" / script
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            (tmp / "bin").mkdir()
+            harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                       + extract(source, "has_command") + "\n"
+                       + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
+                         'csa_todo_add() { echo "TODO: $2"; }\n'
+                         'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                       + extract(source, func) + f"\n{call}\necho SURVIVED\n")
+            h = tmp / "h.sh"
+            h.write_text(harness, encoding="utf-8")
+            p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                               env={**base_env(), "PATH": str(tmp / "bin"), "HOME": str(tmp)})
+            out = p.stdout + p.stderr
+        check("SURVIVED" in out and p.returncode == 0,
+              f"the run carries on after skipping {tool} (rc {p.returncode})")
+        check(f"WARN: npm not found; skipping {tool}. Install Node.js with npm" in out,
+              f"it says it skipped {tool}, and what to do")
+        if script == "macos-ai-tools.sh":
+            check(f"TODO: Install Node.js with npm, then run this script again: {tool} was skipped" in out,
+                  f"the skip of {tool} goes on the to-do list")
+
+    # A pending Homebrew -> npm migration must not uninstall anything when npm is missing: the
+    # Homebrew copy is the only one there is, and nothing could replace it. Each function runs
+    # with its migration pending and a brew that records every call.
+    for func, tool, var in (("install_codex", "Codex CLI", "codex_needs_migration"),
+                            ("install_gemini", "Gemini CLI", "gemini_needs_migration")):
+        print(f"\nmacos-ai-tools.sh :: {func} with a Homebrew migration pending and no npm (#232)")
+        source = ROOT / "scripts" / "macos-ai-tools.sh"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            (tmp / "bin").mkdir()
+            log = tmp / "brew.log"
+            brew = tmp / "bin" / "brew"
+            brew.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n', encoding="utf-8")
+            brew.chmod(0o755)
+            mig = func.replace("install_", "migrate_")
+            harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                       + extract(source, "has_command") + "\n"
+                       + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
+                         'csa_todo_add() { echo "TODO: $2"; }\n'
+                         'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                       + f'{var}=brew\ncodex_brew_kind=cask\n'
+                       + extract(source, mig) + "\n"
+                       + extract(source, func) + f"\n{func}\necho SURVIVED\n")
+            h = tmp / "h.sh"
+            h.write_text(harness, encoding="utf-8")
+            # The stub directory only: /bin is /usr/bin on a merged-/usr host, which can hold a real
+            # npm. The stub's #!/bin/sh is an absolute path, so it needs nothing on PATH.
+            p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                               env={**base_env(), "PATH": str(tmp / "bin"), "HOME": str(tmp)})
+            out = p.stdout + p.stderr
+            calls = log.read_text(encoding="utf-8") if log.exists() else ""
+        check("SURVIVED" in out and p.returncode == 0, f"the run carries on (rc {p.returncode})")
+        check(calls == "", f"the Homebrew {tool} is left installed (brew was called with: {calls.strip() or 'nothing'})")
+        check(f"WARN: npm not found; skipping {tool}." in out, f"it says it skipped {tool}")
+
+    # ---- the summary's npm row says "not found" instead of being blank (#232) ----
+    # The summary's own `if has_command node; then ... fi` block, taken from each script and run
+    # with a stub node and, in the second run, a stub npm. get_version pipes through `head`, so a
+    # stub stands in for it: no host directory goes on PATH, and none has to be found (a host
+    # lookup by a POSIX path list fails under Windows' Python, whose separator is ";").
+    row = re.compile(r'^  if has_command node; then\n    echo "  Node\.js \.+ [^\n]*\n'
+                     r'    echo "  npm \.+ [^\n]*\n  fi\n', re.M)
+    for script in ("macos-ai-tools.sh", "macos-work-tools.sh"):
+        print(f"\n{script} :: the summary's npm row (#232)")
+        source = ROOT / "scripts" / script
+        blocks = row.findall(source.read_text(encoding="utf-8"))
+        check(len(blocks) == 1, f"one Node.js/npm summary block (found {len(blocks)})")
+        if len(blocks) != 1:
+            continue
+        for with_npm in (False, True):
+            with tempfile.TemporaryDirectory() as td:
+                tmp = pathlib.Path(td)
+                b = tmp / "bin"
+                b.mkdir()
+                (b / "node").write_text("#!/bin/sh\necho v26.0.0\n", encoding="utf-8")
+                (b / "head").write_text('#!/bin/sh\nIFS= read -r line && printf "%s\\n" "$line"\n',
+                                        encoding="utf-8")
+                if with_npm:
+                    (b / "npm").write_text("#!/bin/sh\necho 11.0.0\n", encoding="utf-8")
+                for f in b.iterdir():
+                    f.chmod(0o755)
+                harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                           + extract(source, "has_command") + "\n"
+                           + extract(source, "get_version") + "\n" + blocks[0] + "echo SURVIVED\n")
+                h = tmp / "h.sh"
+                h.write_text(harness, encoding="utf-8")
+                p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                                   env={**base_env(), "PATH": str(b), "HOME": str(tmp)})
+                out = p.stdout + p.stderr
+            if with_npm:
+                check("  npm ............... 11.0.0\n" in out, "with npm, the row shows its version")
+            else:
+                check("  npm ............... not found\n" in out and "SURVIVED" in out,
+                      "with node but no npm, the row says not found")
 
     print()
     if failures:

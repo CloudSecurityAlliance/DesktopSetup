@@ -90,7 +90,9 @@ AfterAll {
 Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-ai-tools.ps1"
-        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Install-Codex', 'Install-Gemini'))) {
+        # Add-CsaTodo by name: before #232 neither installer called it, and a Mock of a function
+        # that isn't loaded fails before the old code could fail the assertions itself.
+        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Install-Codex', 'Install-Gemini', 'Add-CsaTodo'))) {
             . ([scriptblock]::Create($text))
         }
     }
@@ -123,6 +125,55 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
         Install-Codex
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'Failed to update Codex CLI' }
     }
+
+    It 'with no npm, leaves a winget Codex CLI it would have migrated (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Add-CsaTodo { $true }
+        Mock Migrate-Codex {}
+        $script:codexMigration = 'winget'
+        try {
+            Reset-FakeNpm
+            Install-Codex
+            Should -Invoke Migrate-Codex -Times 0 -Exactly
+            @($global:NpmCalls).Count | Should -Be 0
+        } finally { $script:codexMigration = '' }
+    }
+
+    It 'with no npm, says what to do and puts each skipped CLI on the to-do list (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Add-CsaTodo { $true }
+        Reset-FakeNpm
+        Install-Codex
+        Install-Gemini
+        @($global:NpmCalls).Count | Should -Be 0
+        foreach ($tool in 'Codex CLI', 'Gemini CLI') {
+            Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter {
+                $Message -eq "npm not found; skipping $tool. Install Node.js with npm, then run this script again" }
+            Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter {
+                $Order -eq 43 -and $Title -eq "Install Node.js with npm, then run this script again: $tool was skipped" }
+        }
+    }
+}
+
+Describe "the installers' summary: the npm row with node but no npm (#232)" {
+    It '<Script> says npm is not found instead of a blank row' -ForEach @(
+        @{ Script = 'windows-ai-tools.ps1' }, @{ Script = 'windows-work-tools.ps1' }
+    ) {
+        # The summary's own `if (Has-Command node) { ... }`, taken from the script through the parser.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PSScriptRoot/../scripts/$Script", [ref]$null, [ref]$errors)
+        $blocks = @($ast.FindAll({
+            $args[0] -is [System.Management.Automation.Language.IfStatementAst] -and
+            $args[0].Clauses[0].Item1.Extent.Text -eq 'Has-Command node' -and
+            $args[0].Extent.Text -match 'npm \.{3}' }, $true))
+        $blocks.Count | Should -Be 1
+        function Has-Command { param([string]$Name) $Name -eq 'node' }
+        function Get-ToolVersion { param([string]$Command, [string[]]$Arguments)
+            if ($Command -eq 'node') { 'v26.0.0' } }
+        $out = (& ([scriptblock]::Create($blocks[0].Extent.Text)) 6>&1 | Out-String)
+        $out | Should -Match 'npm \.+ not found'
+    }
 }
 
 Describe 'windows-work-tools.ps1: Install-NpmPackage' {
@@ -150,6 +201,15 @@ Describe 'windows-work-tools.ps1: Install-NpmPackage' {
         Reset-FakeNpm
         Install-NpmPackage 'Wrangler' 'wrangler' 'wrangler'
         @($global:NpmCalls) | Should -Be @('install -g wrangler@latest')
+    }
+
+    It 'with no npm, says what to do (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Reset-FakeNpm
+        Install-NpmPackage 'Wrangler' 'wrangler' 'wrangler'
+        @($global:NpmCalls).Count | Should -Be 0
+        Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter {
+            $Message -eq 'npm not found; skipping Wrangler. Install Node.js with npm, then run this script again' }
     }
 
     It 'control (ADR-005): the pre-#153 Install-NpmPackage is caught by the checks above' {
