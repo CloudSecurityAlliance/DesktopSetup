@@ -62,15 +62,18 @@ BeforeAll {
             $pending += "$($record.MessageData)"
             if (-not ($record.MessageData -is [System.Management.Automation.HostInformationMessage] -and
                       $record.MessageData.NoNewLine)) {
-                $lines.Add($pending)
+                foreach ($line in ($pending -split '\r?\n')) { $lines.Add($line) }
                 $pending = ''
             }
         }
-        if ($pending) { $lines.Add($pending) }
+        if ($pending) { foreach ($line in ($pending -split '\r?\n')) { $lines.Add($line) } }
         return ,$lines.ToArray()
     }
 
     $script:CoreSignIn = '  - Sign in to 1Password, Slack, Zoom, Google Chrome, and Microsoft Office'
+    $script:EditorLine = '  VS Code ........... installed'
+    # Where the menu asked for its answer, among the lines shown.
+    $script:Prompt = '<<the profile prompt>>'
 }
 
 AfterAll {
@@ -89,7 +92,7 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         Mock Test-WingetInstalled { $false }
         Mock Invoke-NativeCapture { [pscustomobject]@{ Output = '' } }
         Mock Invoke-NativeOutput { 'set' }
-        Mock Read-Host { '1' }
+        Mock Read-Host { Write-Host $script:Prompt; '1' }
         Remove-Item env:NONINTERACTIVE -ErrorAction SilentlyContinue
     }
 
@@ -101,6 +104,7 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         @($shown | Where-Object { $_ -ceq $core }).Count | Should -Be 1 -Because 'the menu shows the core profile once, on its own line'
         @($shown | Where-Object { $_ -ceq $dev }).Count | Should -Be 1 -Because 'the menu shows the developer profile once, on its own line'
         [array]::IndexOf($shown, $core) | Should -BeLessThan ([array]::IndexOf($shown, $dev)) -Because 'option 1 comes first'
+        [array]::IndexOf($shown, $dev) | Should -BeLessThan ([array]::IndexOf($shown, $script:Prompt)) -Because 'both options are on screen before the menu asks'
     }
 
     It 'tells <Profile> users, <Gh> and <Editor>, to sign in to every core app, joined as macOS does' -ForEach @(
@@ -116,7 +120,7 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         if ($vsCode) { Mock Test-WingetInstalled { $Id -eq 'Microsoft.VisualStudioCode' } }
         $shown = Get-Shown { Show-Summary }
         @($shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because 'the next steps name every core app once'
-        $editorLines = @($shown | Where-Object { $_ -ceq '  VS Code ........... installed' }).Count
+        $editorLines = @($shown | Where-Object { $_ -ceq $script:EditorLine }).Count
         $editorLines | Should -Be ([int]($Dev -and $vsCode)) -Because 'only the developer summary reports the editor, as VS Code, and only when it is installed'
     }
 

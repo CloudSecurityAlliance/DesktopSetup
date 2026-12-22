@@ -88,10 +88,11 @@ def render(text: str, call: str, env: dict[str, str], stdin: str = "") -> list[s
         clean = {k: v for k, v in os.environ.items()
                  if not (k.startswith("BASH_FUNC_") or k in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
                                                               "NONINTERACTIVE", "INSTALL_DEV"})}
-        done = subprocess.run([BASH, str(program)], input=stdin, capture_output=True, text=True,
-                              env={**clean, **env}, timeout=60)
+        # Both streams, in order, as a terminal shows them; UTF-8 whatever the host's code page.
+        done = subprocess.run([BASH, str(program)], input=stdin, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, encoding="utf-8", env={**clean, **env}, timeout=60)
     if done.returncode != 0:
-        raise AssertionError(f"`{call}` exited {done.returncode}: {done.stderr.strip()[-300:]}")
+        raise AssertionError(f"`{call}` exited {done.returncode}: {done.stdout.strip()[-300:]}")
     return done.stdout.splitlines()
 
 
@@ -99,6 +100,7 @@ def windows_expects(pester: str) -> dict[str, str]:
     """The lines WorkToolsLabels.Tests.ps1 requires of Windows, by name."""
     found = {}
     for name, pattern in (("sign_in", r"\$script:CoreSignIn = '([^']*)'"),
+                          ("editor", r"\$script:EditorLine = '([^']*)'"),
                           ("core", r"\$core = '([^']*)'"), ("dev", r"\$dev = '([^']*)'")):
         match = re.search(pattern, pester)
         if not match:
@@ -111,7 +113,7 @@ def problems(text: str, pester: str) -> list[str]:
     """Every way macOS's lines differ from what the Windows test requires, or are shown wrongly."""
     found = []
     windows = windows_expects(pester)
-    want = {name: line.replace(" - ", " — ", 1) if name != "sign_in" else line
+    want = {name: line.replace(" - ", " — ", 1) if name in ("core", "dev") else line
             for name, line in windows.items()}
 
     def once(lines: list[str], line: str, where: str) -> None:
@@ -119,13 +121,19 @@ def problems(text: str, pester: str) -> list[str]:
         if n != 1:
             found.append(f"{where}: {line!r} shown {n} times, not once")
 
-    menu = render(text, "select_profile", {}, stdin="1\n")
+    # `read` is wrapped to mark, among the lines shown, where the menu asked for its answer.
+    prompt = "<<the profile prompt>>"
+    menu = render(text, f'read() {{ echo "{prompt}"; builtin read "$@"; }}; select_profile', {},
+                  stdin="1\n1\n")  # a second answer, so a menu that asks twice is judged by its order
     once(menu, want["core"], "the menu")
     once(menu, want["dev"], "the menu")
-    if want["core"] in menu and want["dev"] in menu and menu.index(want["core"]) > menu.index(want["dev"]):
-        found.append("the menu: option 2 is shown before option 1")
+    if want["core"] in menu and want["dev"] in menu:
+        if menu.index(want["core"]) > menu.index(want["dev"]):
+            found.append("the menu: option 2 is shown before option 1")
+        if prompt not in menu or menu.index(want["dev"]) > menu.index(prompt):
+            found.append("the menu: it asks for a profile before both options are shown")
 
-    editor = "  VS Code ........... installed"
+    editor = want["editor"]
     for dev in ("false", "true"):
         for gh in ("0", "1"):
             for vscode in ("0", "1"):
@@ -172,6 +180,12 @@ def self_test() -> bool:
          "Google Chrome, and Microsoft Office'", "Google Chrome, Microsoft Office'"),
         ("Windows's test expects the editor's full name", "pester",
          "adds VS Code, AWS CLI, Wrangler'", "adds Visual Studio Code, AWS CLI, Wrangler'"),
+        ("Windows's test expects a differently padded editor row", "pester",
+         "$script:EditorLine = '  VS Code ........... installed'", "$script:EditorLine = '  VS Code .... installed'"),
+        ("macOS asks for a profile before showing the options", "script",
+         '  echo ""\n  info "Select a profile:"\n',
+         '  local early\n  read -r -p "Profile [1/2]: " early\n  echo ""\n  info "Select a profile:"\n'),
+        ("macOS prints a second menu copy on stderr", "script", menu2, menu2 + menu2.replace('")"\n', '")" >&2\n')),
     ]
     ok = True
     for name, where, old, new in mutants:
