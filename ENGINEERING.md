@@ -382,13 +382,16 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   after a successful install there is **no `node` on PATH at all** until
   `brew link --overwrite --force node@24` runs, which is required, not defensive. And npm's
   global prefix is the Homebrew prefix in every state, so `wrangler`, `codex` and `gemini`
-  installed with `npm -g` survive the switch. **`install_node` judges the Node first on PATH**
-  (#228). One that meets the floor is kept, and `node@24` is upgraded if outdated and relinked
-  only if the upgrade dropped its link (#81). Below the floor, Homebrew's unversioned `node` is
-  upgraded and linked, never removed: removing it with `--ignore-dependencies` broke formulae
-  that depend on it (`mongosh`, for one), and the next `brew upgrade` put it back anyway. With
-  no Homebrew `node`, `node@24` is installed and force-linked. If something earlier on PATH,
-  such as an nvm Node, is still below the floor, it warns and names it.
+  installed with `npm -g` survive the switch. **`node_action` decides what `install_node` does
+  with the Node first on PATH, and the plan prints from the same answer** (#228). One that meets
+  the floor, with `npm` beside it, is kept, and `node@24` is upgraded if outdated and relinked
+  only if the upgrade dropped its link (#81); `brew outdated NAME` exits 1 when NAME is
+  outdated, so its output is read, not its status. One that isn't Homebrew's (nvm, a `.pkg`)
+  is left alone with a warning that names it, since changing Homebrew's wouldn't change what
+  runs. Otherwise Homebrew's unversioned `node` is upgraded and linked, never removed: removing
+  it with `--ignore-dependencies` broke formulae that depend on it (`mongosh`, for one), and the
+  next `brew upgrade` put it back anyway. With no Homebrew `node`, `node@24` is installed and
+  force-linked.
 - **npm updates only what npm installed; npm itself belongs to Node's installer**
   ([#153](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/153)). The force-link
   makes every file under `lib/node_modules/npm/` a symlink into the read-only keg, and npm's
