@@ -93,7 +93,7 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
             "on macOS the banner about reloading the shell covers it"},
     ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
     ("macos-work-tools.sh", "summary", MAC): {
-        "your path has been updated": RELOAD, "source / zshrc": RELOAD,
+        "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
         "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
         "macos-ai-tools sh bash -c s": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},

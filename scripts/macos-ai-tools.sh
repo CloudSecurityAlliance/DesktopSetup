@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T16:22Z"
+SCRIPT_VERSION="2026-12-22T19:59Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -744,7 +744,7 @@ codex_needs_migration=""    # "brew" if installed via homebrew
 codex_brew_kind=""          # "cask" or "formula": which of the two Homebrew holds
 gemini_needs_migration=""   # "brew" if installed via homebrew
 copilot_needs_migration=""  # "brew" if the microsoft-365-copilot cask is installed
-path_updated=0              # set to 1 if ~/.local/bin was added to shell config
+path_updated=0              # set to 1 when this run added a line to a shell config
 
 detect_migrations() {
   ensure_brew_in_path
@@ -809,6 +809,13 @@ preflight() {
     brew_access_plan
   else
     echo "  Homebrew .......... install"
+  fi
+  local brew_rc
+  brew_rc="$(csa_brew_shellenv_plan_target)"
+  if [[ "$brew_rc" == - ]]; then
+    echo "  Homebrew on PATH .. tell you the line to add (your shell isn't zsh)"
+  elif [[ -n "$brew_rc" ]]; then
+    echo "  Homebrew on PATH .. add to $(csa_tilde "$brew_rc"), for new terminals"
   fi
 
   # Node.js: what install_node will do (#228).
@@ -1160,6 +1167,7 @@ install_homebrew() {
     repair_brew_access
     info "Updating Homebrew"
     brew update || warn "brew update failed; continuing"
+    csa_persist_brew_shellenv
     return 0
   fi
 
@@ -1176,6 +1184,76 @@ install_homebrew() {
       || abort "Homebrew installation failed."
   fi
   ensure_brew_in_path
+  csa_persist_brew_shellenv
+}
+
+# Homebrew's own installer stops at printing the line that puts Homebrew on PATH in new terminals
+# ("Run these commands in your terminal ..."), and ensure_brew_in_path's eval lasts only for this
+# run. On Apple silicon /opt/homebrew/bin is not on macOS's default PATH, so without that line a new
+# terminal finds no brew, gh, node or npm (#247). These write it as Homebrew says to, to the file it
+# names for zsh, and only when nothing of the user's already sets Homebrew up, so a rerun changes
+# nothing. Identical in macos-ai-tools.sh and macos-work-tools.sh.
+
+# Whether a directory is on every new shell's PATH without help: /usr/local/bin (Intel Homebrew's)
+# is in /etc/paths; a Homebrew .pkg install adds /etc/paths.d/homebrew.
+csa_brew_on_default_path() {
+  [[ "$1" == /usr/local/bin ]] && return 0
+  grep -qsxF "$1" /etc/paths /etc/paths.d/* 2>/dev/null
+}
+
+# Where Homebrew's line has to go for prefix $1: a file, "-" when the login shell isn't zsh (told
+# what to add, not written for), or nothing when no line is needed.
+csa_brew_shellenv_target() {
+  local prefix="$1" dir="${ZDOTDIR:-$HOME}" f
+  if csa_brew_on_default_path "$prefix/bin"; then return 0; fi
+  for f in "$dir/.zprofile" "$dir/.zshrc" "$dir/.zshenv" "$dir/.zlogin" "$HOME/.zprofile" "$HOME/.zshrc"; do
+    if grep -qs -e 'brew shellenv' -e "$prefix/bin" "$f"; then return 0; fi
+  done
+  case "${SHELL:-/bin/zsh}" in
+    */zsh) printf '%s\n' "$dir/.zprofile" ;;
+    *)     printf '%s\n' "-" ;;
+  esac
+}
+
+# For the plan: what csa_persist_brew_shellenv will do. Before Homebrew is installed its prefix is
+# guessed as its installer picks it, from `uname -m` in this same shell (so under Rosetta, Intel's).
+csa_brew_shellenv_plan_target() {
+  local prefix=""
+  if has_command brew; then
+    prefix="$(brew --prefix 2>/dev/null)" || prefix=""
+  elif [[ "$(uname -m)" == arm64 ]]; then
+    prefix=/opt/homebrew
+  else
+    prefix=/usr/local
+  fi
+  if [[ -n "$prefix" ]]; then csa_brew_shellenv_target "$prefix"; fi
+}
+
+# The target with $HOME shown as ~, for messages.
+csa_tilde() {
+  # shellcheck disable=SC2088  # a literal ~, for display
+  if [[ "$1" == "$HOME"/* ]]; then printf '~/%s\n' "${1#"$HOME"/}"; else printf '%s\n' "$1"; fi
+}
+
+# The plain `brew shellenv`, which every Homebrew version accepts, rather than the installer's
+# newer `shellenv zsh`: a Homebrew too old for that would print an error in every new terminal.
+csa_persist_brew_shellenv() {
+  local prefix target line
+  prefix="$(brew --prefix 2>/dev/null)" || prefix=""
+  if [[ -z "$prefix" ]]; then return 0; fi
+  target="$(csa_brew_shellenv_target "$prefix")"
+  if [[ -z "$target" ]]; then return 0; fi
+  line="eval \"\$($prefix/bin/brew shellenv)\""
+  if [[ "$target" == - ]]; then
+    warn "Homebrew isn't on PATH in new terminals. Add this line to your shell's startup file: $line"
+    return 0
+  fi
+  info "Adding Homebrew to PATH in $(csa_tilde "$target"), for new terminals"
+  if printf '\n%s\n' "$line" >> "$target"; then
+    path_updated=1
+  else
+    warn "Could not write $(csa_tilde "$target"). Add this line to it yourself: $line"
+  fi
 }
 
 # Same class of bug as install_python, narrower blast radius: a stock Mac has no node at
@@ -3699,7 +3777,7 @@ summary() {
   echo "              then type /init — creates a CLAUDE.md tailored to your codebase"
   echo ""
 
-  # PATH reload banner — only shown when ~/.local/bin was actually added to shell config
+  # PATH reload banner: only when this run added a line to a shell config
   if [[ "${path_updated}" == "1" ]]; then
     echo ""
     printf "${YELLOW}╔══════════════════════════════════════════════════════════════╗${RESET}\n"
