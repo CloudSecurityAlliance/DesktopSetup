@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:00Z"
+SCRIPT_VERSION="2026-12-22T02:18Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2711,9 +2711,12 @@ install_codex() {
     migrate_codex
   fi
 
+  # Skip, and carry on: a `return 1` here ended the whole run under `set -e`, right after saying
+  # it was skipping (#232). The to-do keeps the skip from scrolling past unseen.
   if ! has_command npm; then
-    warn "npm not found; skipping Codex CLI"
-    return 1
+    warn "npm not found; skipping Codex CLI. Install Node.js with npm, then run this script again"
+    csa_todo_add 43 "Install Node.js with npm, then run this script again: Codex CLI was skipped" - - || true
+    return 0
   fi
 
   # `install -g <pkg>@latest`, never `update -g <pkg>`: under Homebrew's node@24 the update
@@ -2732,9 +2735,12 @@ install_gemini() {
     migrate_gemini
   fi
 
+  # Skip, and carry on: a `return 1` here ended the whole run under `set -e`, right after saying
+  # it was skipping (#232). The to-do keeps the skip from scrolling past unseen.
   if ! has_command npm; then
-    warn "npm not found; skipping Gemini CLI"
-    return 1
+    warn "npm not found; skipping Gemini CLI. Install Node.js with npm, then run this script again"
+    csa_todo_add 43 "Install Node.js with npm, then run this script again: Gemini CLI was skipped" - - || true
+    return 0
   fi
 
   # @latest, never `update -g`, for the reason install_codex gives (#153).

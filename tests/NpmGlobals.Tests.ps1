@@ -123,6 +123,21 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
         Install-Codex
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'Failed to update Codex CLI' }
     }
+
+    It 'with no npm, says what to do and puts each skipped CLI on the to-do list (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Add-CsaTodo { $true }
+        Reset-FakeNpm
+        Install-Codex
+        Install-Gemini
+        @($global:NpmCalls).Count | Should -Be 0
+        foreach ($tool in 'Codex CLI', 'Gemini CLI') {
+            Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter {
+                $Message -eq "npm not found; skipping $tool. Install Node.js with npm, then run this script again" }
+            Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter {
+                $Order -eq 43 -and $Title -eq "Install Node.js with npm, then run this script again: $tool was skipped" }
+        }
+    }
 }
 
 Describe 'windows-work-tools.ps1: Install-NpmPackage' {
@@ -150,6 +165,15 @@ Describe 'windows-work-tools.ps1: Install-NpmPackage' {
         Reset-FakeNpm
         Install-NpmPackage 'Wrangler' 'wrangler' 'wrangler'
         @($global:NpmCalls) | Should -Be @('install -g wrangler@latest')
+    }
+
+    It 'with no npm, says what to do (#232)' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Reset-FakeNpm
+        Install-NpmPackage 'Wrangler' 'wrangler' 'wrangler'
+        @($global:NpmCalls).Count | Should -Be 0
+        Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter {
+            $Message -eq 'npm not found; skipping Wrangler. Install Node.js with npm, then run this script again' }
     }
 
     It 'control (ADR-005): the pre-#153 Install-NpmPackage is caught by the checks above' {

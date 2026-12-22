@@ -205,6 +205,37 @@ def main() -> int:
         check("SURVIVED" not in (p.stdout + p.stderr) and p.returncode == 1,
               f"unguarded version dies silently with exit 1 (got rc={p.returncode})")
 
+    # ---- a missing npm skips one tool, never the rest of the run (#232) ----
+    # Each path said "skipping" and then returned 1 from an unguarded call, so `set -e` ended
+    # the run there. PATH holds nothing, so no npm on the host can answer.
+    for script, call, tool in (("macos-ai-tools.sh", "install_codex", "Codex CLI"),
+                               ("macos-ai-tools.sh", "install_gemini", "Gemini CLI"),
+                               ("macos-work-tools.sh", 'install_npm_package "Wrangler" wrangler wrangler', "Wrangler")):
+        func = call.split()[0]
+        print(f"\n{script} :: {func} with no npm (#232)")
+        source = ROOT / "scripts" / script
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            (tmp / "bin").mkdir()
+            harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                       + extract(source, "has_command") + "\n"
+                       + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
+                         'csa_todo_add() { echo "TODO: $2"; }\n'
+                         'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                       + extract(source, func) + f"\n{call}\necho SURVIVED\n")
+            h = tmp / "h.sh"
+            h.write_text(harness, encoding="utf-8")
+            p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                               env={**base_env(), "PATH": str(tmp / "bin"), "HOME": str(tmp)})
+            out = p.stdout + p.stderr
+        check("SURVIVED" in out and p.returncode == 0,
+              f"the run carries on after skipping {tool} (rc {p.returncode})")
+        check(f"WARN: npm not found; skipping {tool}. Install Node.js with npm" in out,
+              f"it says it skipped {tool}, and what to do")
+        if script == "macos-ai-tools.sh":
+            check(f"TODO: Install Node.js with npm, then run this script again: {tool} was skipped" in out,
+                  f"the skip of {tool} goes on the to-do list")
+
     print()
     if failures:
         print(f"FAILED: {len(failures)} check(s)")

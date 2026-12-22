@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T00:57Z"
+$ScriptVersion = "2026-12-22T02:18Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2097,7 +2097,9 @@ function Install-Codex {
     }
 
     if (-not (Has-Command npm)) {
-        Write-Warn "npm not found; skipping Codex CLI"
+        # The to-do keeps the skip from scrolling past unseen (#232).
+        Write-Warn "npm not found; skipping Codex CLI. Install Node.js with npm, then run this script again"
+        $null = Add-CsaTodo 43 "Install Node.js with npm, then run this script again: Codex CLI was skipped"
         return
     }
 
@@ -2117,7 +2119,9 @@ function Install-Codex {
 
 function Install-Gemini {
     if (-not (Has-Command npm)) {
-        Write-Warn "npm not found; skipping Gemini CLI"
+        # The to-do keeps the skip from scrolling past unseen (#232).
+        Write-Warn "npm not found; skipping Gemini CLI. Install Node.js with npm, then run this script again"
+        $null = Add-CsaTodo 43 "Install Node.js with npm, then run this script again: Gemini CLI was skipped"
         return
     }
 

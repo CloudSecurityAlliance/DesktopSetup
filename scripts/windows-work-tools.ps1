@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T00:36Z"
+$ScriptVersion = "2026-12-22T02:18Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -742,7 +742,7 @@ function Install-NpmPackage {
     param([string]$Label, [string]$Package, [string]$Bin)
 
     if (-not (Has-Command npm)) {
-        Write-Warn "npm not found; skipping $Label"
+        Write-Warn "npm not found; skipping $Label. Install Node.js with npm, then run this script again"
         return
     }
 
