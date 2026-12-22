@@ -199,6 +199,9 @@ ALLOWED = [
      "install_node names Wrangler as the reason for the Node floor, not as a tool to install"),
     (MAC, "summary", "Run 'aws configure' to set up AWS credentials",
      "the AWS CLI's own first-run instruction in the next steps, not a rendering of the list"),
+    (MAC, "summary", "has_command aws",
+     "that instruction's condition: it is printed only when the AWS CLI it names is there to run, "
+     "as Windows' Show-Summary does (#229)"),
     (WIN, "Show-Summary", 'Test-WingetInstalled "Microsoft.VisualStudioCode"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
     (WIN, "Show-Summary", 'Write-Host "  AWS CLI ........... $awsVer"',
