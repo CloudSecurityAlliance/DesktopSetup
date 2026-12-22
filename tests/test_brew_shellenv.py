@@ -141,6 +141,8 @@ def run(text: str, name: str, call: str, home: pathlib.Path, etc: pathlib.Path, 
                      k in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR", "XDG_CONFIG_HOME",
                            "NONINTERACTIVE", "PREFIX", "HAS_BREW", "ARCH", "FAIL_APPEND", "LC_ALL"})}
     base = {"HOME": str(home), "SHELL": "/bin/zsh", "PREFIX": "/opt/homebrew", "HAS_BREW": "1"}
+    if sys.platform == "darwin":  # Apple's awk, the one a Mac runs and fixture_still_bites checks
+        base["PATH"] = "/usr/bin:/bin:" + clean.get("PATH", "")
     # Its own process group, so a hang (a FIFO read) can be ended with every process it started.
     group = {"start_new_session": True} if os.name != "nt" else {}
     proc = subprocess.Popen([BASH, str(program)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -244,6 +246,11 @@ def problems(text: str, name: str) -> list[str]:
     case("a byte that isn't UTF-8 before Homebrew's line, in a UTF-8 locale: nothing written",
          blobs={".zprofile": b"# Andr\xe9\n" + LINE.encode() + b"\n"}, env={"LC_ALL": "en_US.UTF-8"},
          not_says="Adding Homebrew")
+    case("another tree's bin ending in the prefix's: the line is added",
+         files={".zshrc": "export PATH=/Volumes/Build/opt/homebrew/bin:$PATH\n"}, expect={".zprofile": WRITTEN},
+         updated=1)
+    case("the prefix's bin in a zsh path array: nothing written",
+         files={".zshrc": "path=(/opt/homebrew/bin $path)\n"}, expect={".zprofile": None})
     case("the prefix only in a trailing comment: the line is added",
          files={".zshrc": "export EDITOR=vim # /opt/homebrew/bin\n"}, expect={".zprofile": WRITTEN}, updated=1)
     if hasattr(os, "mkfifo"):
@@ -404,9 +411,12 @@ def self_test() -> bool:
          '    if csa_file_names_dir "$f" "$prefix/bin"; then return 0; fi\n', "    :\n"),
         ("comments counted as a setup", 'sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); ', ""),
         ("trailing comments counted as a setup", ' sub(/[[:space:]]#.*/, "");', ""),
-        ("a bare `brew shellenv` counted as a setup", "s = $0\n", "s = $0; if (/brew shellenv/) { found = 1; exit }\n"),
+        ("a bare `brew shellenv` counted as a setup", "s = $0; off = 0\n",
+         "s = $0; off = 0; if (/brew shellenv/) { found = 1; exit }\n"),
         ("any mention of the prefix's bin counted",
-         'if (c == "" || index(":;=) \\t\\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")', "if (1)"),
+         '(c == "" || index(":;=) \\t\\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")', "(1)"),
+        ("a path matched from anywhere", '(substr(d, 1, 1) != "/" || p == "" ||', "(1 ||"),
+        ("a path after an opening bracket not matched", 'index(":;=( \\t\\"", p)', 'index(":;= \\t\\"", p)'),
         ("Homebrew's own line not counted", ' || substr(rest, 1, 14) == "/brew shellenv"', ""),
         ("FIFOs read", '  [[ -f "$1" ]] || return 1\n', ""),
         ("/etc/paths.d not read", 'grep -qsxF "$1" /etc/paths /etc/paths.d/* 2>/dev/null',

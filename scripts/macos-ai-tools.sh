@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T21:05Z"
+SCRIPT_VERSION="2026-12-22T21:12Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1235,8 +1235,9 @@ csa_shell_startup_files() {
 }
 
 # Whether regular file $1 names $2 outside a comment (a # at the start of a line or after a space):
-# $2 whole, with or without a trailing slash, followed by the end of the line, a separator or a
-# quote, so /opt/homebrew/bin in a PATH and not in /opt/homebrew/bin/python3; or followed by
+# $2 whole: an absolute path starting the line or after a separator, an opening bracket or a quote
+# (so not /Volumes/x/opt/homebrew/bin), and ending, with or without a trailing slash, at the end of
+# the line, a separator or a quote (so /opt/homebrew/bin and not /opt/homebrew/bin/python3); or followed by
 # /brew shellenv, Homebrew's own line. In an alias or a function too: Homebrew on demand is the
 # user's own setup, and an always-on line would override it. Regular files
 # only: reading a FIFO would wait for a writer. Bytes, not characters (LC_ALL=C): macOS awk stops at
@@ -1245,12 +1246,14 @@ csa_shell_startup_files() {
 csa_file_names_dir() {
   [[ -f "$1" ]] || return 1
   LC_ALL=C awk -v d="$2" -v q="'" '
-    { sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); s = $0
+    { sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); s = $0; off = 0
       while ((i = index(s, d)) > 0) {
+        p = (off + i == 1) ? "" : substr($0, off + i - 1, 1)
         rest = substr(s, i + length(d)); c = substr(rest, 1, 1)
         if (c == "/" && substr(rest, 1, 14) != "/brew shellenv") c = substr(rest, 2, 1)
-        if (c == "" || index(":;=) \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv") { found = 1; exit }
-        s = substr(s, i + 1)
+        if ((substr(d, 1, 1) != "/" || p == "" || index(":;=( \t\"", p) || p == q) &&
+            (c == "" || index(":;=) \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")) { found = 1; exit }
+        off += i; s = substr(s, i + 1)
       }
     }
     END { exit !found }' "$1" 2>/dev/null
