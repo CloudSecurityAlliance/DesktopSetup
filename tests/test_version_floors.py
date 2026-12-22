@@ -161,15 +161,24 @@ def main() -> int:
 
     # ---- install_node judges the Node first on PATH (#228) ----
     print("\ninstall_node")
-    parts = {name: extract(AI, name) for name in ("node_action", "node_plan_text", "install_node")}
+    parts = {name: extract(AI, name) for name in ("node_action", "node_plan_text", "npm_will_be_missing",
+                                                  "install_node")}
     for name, text in parts.items():
         check(text == extract(WORK, name), f"{name} is identical in both scripts")
     code = "\n".join(l for l in parts["install_node"].splitlines() if not l.lstrip().startswith("#"))
     check(not re.search(r"\bbrew\s+(?:uninstall|remove|rm)\b", code), "install_node never uninstalls a formula")
     for script, plan_fn in ((AI, "preflight"), (WORK, "preflight")):
-        rows = [l for l in extract(script, plan_fn).splitlines() if "Node.js" in l and not l.lstrip().startswith("#")]
+        # The row is the one whose label is Node.js: other rows may name it ("install Node.js with npm").
+        rows = [l for l in extract(script, plan_fn).splitlines()
+                if re.search(r'"(?:  )?Node\.js[ ."]', l) and not l.lstrip().startswith("#")]
         check(len(rows) == 1 and re.search(r"(?<!\\)\$\(node_plan_text\)", rows[0]) is not None,
               f"{script.name}'s plan prints node_plan_text")
+    # #235: each npm tool's plan row asks npm_will_be_missing first, before migrate, update or install.
+    for script, plan_fn, rows in ((AI, "preflight", 2), (WORK, "preflight", 1)):
+        text = extract(script, plan_fn)
+        asks = re.findall(r"^\s*if npm_will_be_missing; then\n\s*(?:echo|plan_line) [^\n]*skip: npm not found", text, re.M)
+        check(len(asks) == rows, f"{script.name}'s plan says each of its {rows} npm tool(s) will be skipped "
+                                 f"when npm will be missing (found {len(asks)})")
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
@@ -239,6 +248,7 @@ exit 0
     ]
     tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
     body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())
+    forecasts: list[str] = []
     for what, has, outdated, first, linked, after, drops, npm, plan, must, must_not, says, final in cases:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -271,8 +281,12 @@ exit 0
             env = (f"export LOG='{log}' HAS='{state}' OUTDATED='{outdated}' PREFIX='{prefix}' "
                    f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}'\n")
             # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
-            out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\necho RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
-                           "echo \"AFTER $(node --version 2>/dev/null || echo none)\"",
+            # NPMPLAN is the plan's forecast (#235), NPMAFTER what install_node left.
+            out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\n"
+                           "echo \"NPMPLAN $(npm_will_be_missing && echo missing || echo there)\"\n"
+                           "echo RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
+                           "echo \"AFTER $(node --version 2>/dev/null || echo none)\"\n"
+                           "echo \"NPMAFTER $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"",
                            path=f"{first_dir}:{prefix / 'bin'}:{bin_dir}")
             logged = log.read_text(encoding="utf-8").splitlines()
             mark = logged.index("brew RUN") if "brew RUN" in logged else len(logged)
@@ -291,6 +305,17 @@ exit 0
                     and not any(w in c for c in ran for w in must_not))
             check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
                   + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))
+            # The plan's npm forecast matches what the run leaves. Not when a link fails: no plan
+            # can foresee that, and the run warns about it.
+            forecast = next((l[8:] for l in out.splitlines() if l.startswith("NPMPLAN ")), "?")
+            result = next((l[9:] for l in out.splitlines() if l.startswith("NPMAFTER ")), "?")
+            if final != "none":
+                check(forecast == result, f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
+                forecasts.append(forecast)
+
+    # Not vacuous: at least one state forecasts a missing npm, and the rest forecast it there.
+    check("missing" in forecasts and "there" in forecasts,
+          f"the forecasts cover both answers ({forecasts.count('missing')} missing, {forecasts.count('there')} there)")
 
     print()
     if failures:

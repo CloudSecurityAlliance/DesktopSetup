@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:22Z"
+SCRIPT_VERSION="2026-12-22T03:26Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -969,7 +969,9 @@ preflight() {
   fi
 
   # Codex
-  if [[ -n "$codex_needs_migration" ]]; then
+  if npm_will_be_missing; then
+    echo "  Codex CLI ......... skip: npm not found (install Node.js with npm, then run this script again)"
+  elif [[ -n "$codex_needs_migration" ]]; then
     echo "  Codex CLI ......... migrate from Homebrew → npm (settings preserved)"
   elif has_command codex; then
     echo "  Codex CLI ......... installed ($(get_version codex --version)); update to latest via npm"
@@ -978,7 +980,9 @@ preflight() {
   fi
 
   # Gemini
-  if [[ -n "$gemini_needs_migration" ]]; then
+  if npm_will_be_missing; then
+    echo "  Gemini CLI ........ skip: npm not found (install Node.js with npm, then run this script again)"
+  elif [[ -n "$gemini_needs_migration" ]]; then
     echo "  Gemini CLI ........ migrate from Homebrew → npm (settings preserved)"
   elif has_command gemini; then
     echo "  Gemini CLI ........ installed ($(get_version gemini --version)); update to latest via npm"
@@ -1240,6 +1244,14 @@ node_plan_text() {
       fi
       ;;
   esac
+}
+
+# The plan's answer to "will npm be there when the npm tools install?" (#235). install_node leaves
+# a Node that isn't Homebrew's as it is, npm or not, and the npm tools then skip (#232). Every
+# other answer keeps a Node that has npm or installs Homebrew's, which brings npm. npm is looked
+# for first, so node_action's Homebrew calls are made only when it is missing.
+npm_will_be_missing() {
+  ! has_command npm && [[ "$(node_action)" == foreign ]]
 }
 
 install_node() {

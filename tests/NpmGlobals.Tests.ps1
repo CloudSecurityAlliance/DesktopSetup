@@ -176,6 +176,62 @@ Describe "the installers' summary: the npm row with node but no npm (#232)" {
     }
 }
 
+Describe "Test-NpmWillBeMissing: the plan's forecast of a missing npm (#235)" {
+    BeforeAll {
+        $ai   = "$PSScriptRoot/../scripts/windows-ai-tools.ps1"
+        $work = "$PSScriptRoot/../scripts/windows-work-tools.ps1"
+        $script:fromAi = Get-FunctionClosure -Path $ai -Roots @('Test-NpmWillBeMissing')
+        $script:fromWork = Get-FunctionClosure -Path $work -Roots @('Test-NpmWillBeMissing')
+        # Test-NodeFloor by name too, so a version that stops calling it fails the assertions, not
+        # the Mock that can't find it.
+        foreach ($text in (Get-FunctionClosure -Path $ai -Roots @('Test-NpmWillBeMissing', 'Test-NodeFloor'))) {
+            . ([scriptblock]::Create($text))
+        }
+    }
+
+    It 'is the same in both installers' {
+        ($script:fromAi -join "`n") | Should -Be ($script:fromWork -join "`n")
+    }
+
+    It 'is false when npm is there, without asking winget' {
+        Mock Has-Command { $true } -ParameterFilter { $Name -eq 'npm' }
+        Mock Invoke-NativeOutput { 'unexpected' }
+        Test-NpmWillBeMissing | Should -BeFalse
+        Should -Invoke Invoke-NativeOutput -Times 0 -Exactly
+    }
+
+    It 'is false when Node is missing or too old: winget LTS is installed, with npm' {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Test-NodeFloor { $false }
+        Mock Invoke-NativeOutput { 'unexpected' }
+        Test-NpmWillBeMissing | Should -BeFalse
+        Should -Invoke Invoke-NativeOutput -Times 0 -Exactly
+    }
+
+    It "is false when the Node is winget's: it is upgraded, with npm" {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Test-NodeFloor { $true }
+        Mock Invoke-NativeOutput { 'Node.js LTS  OpenJS.NodeJS.LTS  24.1.0  winget' }
+        Test-NpmWillBeMissing | Should -BeFalse
+    }
+
+    It "is true when a Node that meets the floor isn't winget's and has no npm: it is kept as it is" {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Test-NodeFloor { $true }
+        Mock Invoke-NativeOutput { 'No installed package found matching input criteria.' }
+        Test-NpmWillBeMissing | Should -BeTrue
+    }
+
+    It '<Script>: each npm tool asks it first and says it will be skipped' -ForEach @(
+        @{ Script = 'windows-ai-tools.ps1'; Rows = 2 }, @{ Script = 'windows-work-tools.ps1'; Rows = 1 }
+    ) {
+        $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
+        $asks = [regex]::Matches($text,
+            '(?m)^\s*(?:if|\} elseif) \((?:Test-NpmWillBeMissing|\$npmMissing)\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found')
+        $asks.Count | Should -Be $Rows
+    }
+}
+
 Describe 'windows-work-tools.ps1: Install-NpmPackage' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-work-tools.ps1"

@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:54Z"
+SCRIPT_VERSION="2026-12-22T03:26Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -515,7 +515,9 @@ preflight() {
             plan_line "$label" "install via Homebrew"
           fi ;;
         npm)
-          if has_command "$probe"; then
+          if npm_will_be_missing; then
+            plan_line "$label" "skip: npm not found (install Node.js with npm, then run this script again)"
+          elif has_command "$probe"; then
             plan_line "$label" "installed ($(get_version "$probe" --version)); update to latest via npm"
           else
             plan_line "$label" "install via npm"
@@ -701,6 +703,14 @@ node_plan_text() {
       fi
       ;;
   esac
+}
+
+# The plan's answer to "will npm be there when the npm tools install?" (#235). install_node leaves
+# a Node that isn't Homebrew's as it is, npm or not, and the npm tools then skip (#232). Every
+# other answer keeps a Node that has npm or installs Homebrew's, which brings npm. npm is looked
+# for first, so node_action's Homebrew calls are made only when it is missing.
+npm_will_be_missing() {
+  ! has_command npm && [[ "$(node_action)" == foreign ]]
 }
 
 install_node() {

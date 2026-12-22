@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T02:22Z"
+$ScriptVersion = "2026-12-22T03:26Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1166,8 +1166,13 @@ function Show-Preflight {
         Write-Host "  Claude Code ....... install (native installer, auto-updates)"
     }
 
+    # Asked once: it can call winget, and two rows need it.
+    $npmMissing = Test-NpmWillBeMissing
+
     # Codex
-    if ($script:codexMigration) {
+    if ($npmMissing) {
+        Write-Host "  Codex CLI ......... skip: npm not found (install Node.js with npm, then run this script again)"
+    } elseif ($script:codexMigration) {
         Write-Host "  Codex CLI ......... migrate from winget -> npm (settings preserved)"
     } elseif (Has-Command codex) {
         $codexVer = Get-ToolVersion codex '--version'
@@ -1177,7 +1182,9 @@ function Show-Preflight {
     }
 
     # Gemini
-    if (Has-Command gemini) {
+    if ($npmMissing) {
+        Write-Host "  Gemini CLI ........ skip: npm not found (install Node.js with npm, then run this script again)"
+    } elseif (Has-Command gemini) {
         $geminiVer = Get-ToolVersion gemini '--version'
         Write-Host "  Gemini CLI ........ installed ($geminiVer); update to latest via npm"
     } else {
@@ -1764,6 +1771,17 @@ function Test-NodeFloor {
     $match = [regex]::Match(([string]$raw).Trim(), '^v(\d+)\.')
     if (-not $match.Success) { return $false }
     return ([int]$match.Groups[1].Value -ge $CsaNodeMin)
+}
+
+# The plan's answer to "will npm be there when the npm tools install?" (#235). Install-Node keeps a
+# Node that meets the floor and isn't winget's as it is, npm or not, and the npm tools then skip
+# (#232). A missing or too-old Node gets winget's LTS, which brings npm. npm is looked for first,
+# so winget is asked only when it is missing.
+function Test-NpmWillBeMissing {
+    if (Has-Command npm) { return $false }
+    if (-not (Test-NodeFloor)) { return $false }
+    $wingetNode = Invoke-NativeOutput { winget list --id OpenJS.NodeJS.LTS --accept-source-agreements }
+    return -not ($wingetNode -and ($wingetNode | Select-String 'OpenJS.NodeJS.LTS'))
 }
 
 function Install-Node {
