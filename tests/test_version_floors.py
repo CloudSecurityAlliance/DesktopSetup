@@ -190,8 +190,9 @@ def main() -> int:
                          f"{rows} time(s) (found {n})")
         # ... and only under the same migration flag the tool's own migrate row reads.
         migrations = 2 if script is AI else 0
-        guarded = re.findall(r'^\s*if \[\[ -n "\$(codex|gemini)_needs_migration" \]\]; then\n\s*echo "[^\n]*'
-                             r'npm not found: migrate from Homebrew → npm if updating Node\.js restores it', text, re.M)
+        pairs = re.findall(r'^\s*if \[\[ -n "\$(codex|gemini)_needs_migration" \]\]; then\n\s*echo "  (\w+) CLI [^\n]*'
+                           r'npm not found: migrate from Homebrew → npm if updating Node\.js restores it', text, re.M)
+        guarded = [flag for flag, label in pairs if flag == label.lower()]
         n = text.count("npm not found: migrate from Homebrew → npm if")
         check(len(guarded) == n == migrations,
               f"{script.name}'s plan says 'migrate ... if updating Node.js restores it' {migrations} time(s), each "
@@ -278,6 +279,10 @@ exit 0
         ("node@24 linked without its npm, and outdated", "node@24", "node@24", None, "nonpm:v24.1.0", "", "", True,
          "upgrade and link node@24 (LTS)", ["brew upgrade node@24", "brew link --overwrite --force node@24"],
          ["uninstall", "brew install"], "Upgrading and linking Node.js (node@24)", "v24.9.0"),
+        ("node@24 outdated and supplying npm, its upgrade drops the link, a Node 22 without npm behind it",
+         "node@24", "node@24", "later:v22.3.0", "v24.1.0", "", "1", False,
+         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall", "brew install"],
+         "kept", "v24.9.0"),
         # Homebrew still records the keg as linked, so `brew link` does nothing for it (node:recorded).
         ("Homebrew's node recorded as linked, its node and npm links gone", "node node:recorded", "", None, None, "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
@@ -286,11 +291,18 @@ exit 0
     tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
     body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())
     forecasts: list[str] = []
+    # A fresh install brings npm, a foreign Node is kept without it, and a state Homebrew misreports
+    # can't be known: each has one right answer, which "unsure" doesn't stand in for.
+    exact = {"no Node at all": "there", "a non-Homebrew Node 22 with no npm": "missing",
+             "Homebrew's node recorded as linked, its node and npm links gone": "unsure",
+             "node@24 outdated and supplying npm, its upgrade drops the link, a Node 22 without npm behind it": "there"}
+    seen: list[str] = []
     for what, has, outdated, first, linked, after, drops, npm, plan, must, must_not, says, final in cases:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             first_dir, prefix, bin_dir = root / "first", root / "prefix", root / "bin"
-            for d in (first_dir, prefix / "bin", bin_dir):
+            later_dir = root / "later"          # a Node behind Homebrew's on PATH ("later:")
+            for d in (first_dir, prefix / "bin", bin_dir, later_dir):
                 d.mkdir(parents=True)
             # Only the tools these functions use, so a node on the host can't answer for the stub.
             for tool in tools:
@@ -300,11 +312,12 @@ exit 0
             (bin_dir / "brew").write_text(brew, encoding="utf-8")
             (bin_dir / "brew").chmod(0o755)
             linked_npm = not (linked or "").startswith("nonpm:")
-            for d, version, with_npm in ((first_dir, first, npm),
+            first_at = later_dir if (first or "").startswith("later:") else first_dir
+            for d, version, with_npm in ((first_at, (first or "").removeprefix("later:") or None, npm),
                                          (prefix / "bin", (linked or "").removeprefix("nonpm:") or None, linked_npm)):
                 if not version:
                     continue
-                plain = d == first_dir or version.startswith("pkg:")
+                plain = d in (first_dir, later_dir) or version.startswith("pkg:")
                 version = version.removeprefix("pkg:")
                 # Homebrew links into its Cellar; anything else is a plain file.
                 where = d if plain else prefix / "Cellar" / "n" / version / "bin"
@@ -326,7 +339,7 @@ exit 0
                            "echo RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
                            "echo \"AFTER $(node --version 2>/dev/null || echo none)\"\n"
                            "echo \"NPMAFTER $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"",
-                           path=f"{first_dir}:{prefix / 'bin'}:{bin_dir}")
+                           path=f"{first_dir}:{prefix / 'bin'}:{later_dir}:{bin_dir}")
             logged = log.read_text(encoding="utf-8").splitlines()
             mark = logged.index("brew RUN") if "brew RUN" in logged else len(logged)
             reads = ("brew list", "brew outdated", "brew --prefix")
@@ -352,7 +365,11 @@ exit 0
                 check(forecast == result or (forecast == "unsure" and result in ("there", "missing")),
                       f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
                 forecasts.append(forecast)
+            if what in exact:
+                check(forecast == exact[what], f"{what}: the forecast is exactly {exact[what]!r} (got {forecast!r})")
+                seen.append(what)
 
+    check(sorted(seen) == sorted(exact), f"every state with one right forecast ran ({len(seen)} of {len(exact)})")
     # Not vacuous: every answer is forecast by some state.
     check(all(a in forecasts for a in ("there", "missing", "unsure")),
           "the forecasts cover all three answers ("

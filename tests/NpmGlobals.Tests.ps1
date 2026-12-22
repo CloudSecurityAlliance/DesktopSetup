@@ -203,7 +203,7 @@ Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
         Mock Invoke-NativeOutput {
             if ($script:WingetHasNode) { 'Node.js LTS  OpenJS.NodeJS.LTS  20.1.0  winget' }
             else { 'No installed package found matching input criteria.' }
-        } -ParameterFilter { "$Call" -match 'winget list --id OpenJS\.NodeJS\.LTS\b' }
+        } -ParameterFilter { "$Call" -match 'winget list --id OpenJS\.NodeJS\.LTS(?=\s)' }
     }
 
     It "is 'there' when npm is there, without asking winget" {

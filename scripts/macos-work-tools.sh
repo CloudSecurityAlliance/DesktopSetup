@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:50Z"
+SCRIPT_VERSION="2026-12-22T03:58Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -750,8 +750,10 @@ install_node() {
           info "Upgrading Node.js (node@24)"
           # An out-of-date Node is not a reason to stop the whole installer.
           brew upgrade node@24 || warn "Could not upgrade Node.js; continuing with the installed version"
-          # An upgrade that drops node@24's link leaves no node at all (#81); put it back only then.
-          node_meets_floor || brew link --overwrite --force node@24 >/dev/null 2>&1 \
+          # An upgrade that drops node@24's link leaves no node at all (#81), or one further down
+          # PATH; put it back unless what's left meets the floor and has its npm, which the npm
+          # tools need (#235).
+          { node_meets_floor && has_command npm; } || brew link --overwrite --force node@24 >/dev/null 2>&1 \
             || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
         fi
       fi
