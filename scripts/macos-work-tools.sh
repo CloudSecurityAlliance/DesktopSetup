@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T21:20Z"
+SCRIPT_VERSION="2026-12-22T21:31Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -686,7 +686,7 @@ csa_shell_startup_files() {
 # $2 whole: an absolute path starting the line or after a separator, a bracket, a backtick or a quote
 # (so not /Volumes/x/opt/homebrew/bin), and ending, with or without a trailing slash, at the end of
 # the line, a separator or a quote (so /opt/homebrew/bin and not /opt/homebrew/bin/python3); or followed by
-# /brew shellenv, Homebrew's own line. In an alias or a function too: Homebrew on demand is the
+# /brew shellenv, Homebrew's own line, its brew quoted or not. In an alias or a function too: Homebrew on demand is the
 # user's own setup, and an always-on line would override it. Regular files
 # only: reading a FIFO would wait for a writer. Bytes, not characters (LC_ALL=C): macOS awk stops at
 # a byte that isn't UTF-8, and a scan that stopped would add the line again on every run. One awk,
@@ -697,21 +697,24 @@ csa_file_names_dir() {
     { sub(/^#.*/, ""); sub(/[[:space:]]#.*/, ""); s = $0; off = 0
       while ((i = index(s, d)) > 0) {
         p = (off + i == 1) ? "" : substr($0, off + i - 1, 1)
-        rest = substr(s, i + length(d)); c = substr(rest, 1, 1)
-        if (c == "/" && substr(rest, 1, 14) != "/brew shellenv") c = substr(rest, 2, 1)
+        rest = substr(s, i + length(d)); c = substr(rest, 1, 1); b = substr(rest, 6, 1)
+        sh = (substr(rest, 1, 14) == "/brew shellenv") ||
+             (substr(rest, 1, 5) == "/brew" && (b == "\"" || b == q || b == "`") && substr(rest, 7, 9) == " shellenv")
+        if (c == "/" && !sh) c = substr(rest, 2, 1)
         if ((substr(d, 1, 1) != "/" || p == "" || index(":;=(` \t\"", p) || p == q) &&
-            (c == "" || index(":;=)` \t\"", c) || c == q || substr(rest, 1, 14) == "/brew shellenv")) { found = 1; exit }
+            (c == "" || index(":;=)` \t\"", c) || c == q || sh)) { found = 1; exit }
         off += i; s = substr(s, i + 1)
       }
     }
     END { exit !found }' "$1" 2>/dev/null
 }
 
-# Whether ~/.zshenv assigns ZDOTDIR (plain, exported or typeset), not only reads it: a template's
-# HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history" doesn't move zsh's files. A regular file only, as bytes.
+# Whether ~/.zshenv assigns ZDOTDIR anywhere on a line (plain, exported, typeset, or after a test),
+# not only reads it: a template's HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history" doesn't move zsh's files.
+# A regular file only, as bytes.
 csa_zshenv_sets_zdotdir() {
   [[ -f "$HOME/.zshenv" ]] || return 1
-  LC_ALL=C grep -Eqs '^[[:space:]]*((export|typeset[[:space:]]+-x)[[:space:]]+)?ZDOTDIR=' "$HOME/.zshenv"
+  LC_ALL=C grep -Eqs '(^|[^[:alnum:]_$])ZDOTDIR=' "$HOME/.zshenv"
 }
 
 # Homebrew's line for the login shell, or nothing where there's no line to give: a shell with
@@ -735,7 +738,12 @@ csa_brew_shellenv_line() {
 # can't write); or nothing when no line is needed.
 csa_brew_shellenv_target() {
   local prefix="$1" f target
-  if csa_brew_on_default_path "$prefix/bin"; then return 0; fi
+  case "${SHELL:-/bin/zsh}" in
+    # Shells whose login reads /etc/paths and /etc/paths.d (through path_helper, or fish itself).
+    # Any other (Nushell, pwsh) starts from launchd's PATH, which has neither.
+    */zsh|*/bash|*/sh|*/ksh|*/dash|*/fish|*/tcsh|*/csh)
+      if csa_brew_on_default_path "$prefix/bin"; then return 0; fi ;;
+  esac
   # zsh reads ~/.zshenv first, then the rest from $ZDOTDIR when ~/.zshenv sets it. Which files a new
   # terminal reads is certain here only when this run's ZDOTDIR and ~/.zshenv agree: both unset, or
   # set by ~/.zshenv and exported. A ZDOTDIR ~/.zshenv sets without exporting it isn't in this run's
