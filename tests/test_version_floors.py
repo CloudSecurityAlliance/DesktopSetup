@@ -246,7 +246,7 @@ exit 0
         ("node@24 outdated, and its upgrade drops the link (#81)", "node@24", "node@24", None, "v24.1.0", "", "1", True,
          "kept", ["brew upgrade node@24", "brew link --force node@24"], ["uninstall"], "kept", "v24.9.0"),
         ("node@24's upgrade drops the link and relinking fails", "node@24", "node@24", None, "v24.1.0", "", "nolink", True,
-         "kept", ["brew upgrade node@24", "brew link --force node@24"], ["uninstall"],
+         "kept", ["brew upgrade node@24", "brew link --force node@24", "brew link --overwrite --force node@24"], ["uninstall"],
          "WARN The Node.js first on PATH is", "none"),
         ("Homebrew's node 20 linked", "node", "node", None, "v20.1.0", "v26.15.0", "", True,
          "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
@@ -295,6 +295,12 @@ exit 0
          "node@24", "node@24", "later:v22.3.0", "ownnpm:v24.1.0", "", "1", False,
          "kept", ["brew upgrade node@24", "brew link --force node@24"], ["--overwrite", "uninstall", "brew install"],
          "WARN Could not link node@24 without replacing files that aren't its own", "v22.3.0"),
+        # The same with no other Node: that npm can't run, so the link replaces it rather than leave
+        # the npm tools a launcher with nothing to run it (the Codex migration would uninstall first).
+        ("node@24 linked with an npm updated by `npm install -g npm`, its upgrade drops the node link, no other Node",
+         "node@24", "node@24", None, "ownnpm:v24.1.0", "", "1", True,
+         "kept", ["brew upgrade node@24", "brew link --force node@24", "brew link --overwrite --force node@24"],
+         ["uninstall", "brew install"], "kept", "v24.9.0"),
         # An Intel Mac's .pkg Node sits in Homebrew's own bin; npm came from the old keg on PATH.
         ("an Intel Mac's .pkg Node 22 in Homebrew's bin, npm only from an outdated node@24 keg the upgrade removes",
          "node@24", "node@24", "later:v24.1.0", "nonpm:pkg:v22.3.0", "", "keg", True,

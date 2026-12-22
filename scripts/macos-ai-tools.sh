@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T04:29Z"
+SCRIPT_VERSION="2026-12-22T04:35Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1315,12 +1315,20 @@ install_node() {
           hash -r
           # An upgrade that drops node@24's link leaves no node there (#81), and the npm tools lose
           # its npm with it (#235). Put back that link and only that one: never in place of another
-          # Node or a newer Homebrew one (#228). Without --overwrite, so a file in Homebrew's bin
-          # that isn't node@24's, such as an npm someone updated with `npm install -g npm`, stops
-          # the link instead of being replaced; Homebrew then links nothing.
+          # Node or a newer Homebrew one (#228). First without --overwrite, so a file in Homebrew's
+          # bin that isn't node@24's, such as an npm updated with `npm install -g npm`, stops the
+          # link (Homebrew then links nothing) and is kept while another Node can run it. With no
+          # such Node left, that npm can't run and the npm tools would fail half-way, so the link
+          # replaces it, as it did before.
           if [[ -n "$was_linked" && ! -e "$linked" ]]; then
-            brew link --force node@24 >/dev/null 2>&1 \
-              || warn "Could not link node@24 without replacing files that aren't its own; to replace them, run: brew link --overwrite --force node@24"
+            if brew link --force node@24 >/dev/null 2>&1; then
+              :
+            elif node_meets_floor; then
+              warn "Could not link node@24 without replacing files that aren't its own; they are kept. To replace them, run: brew link --overwrite --force node@24"
+            else
+              brew link --overwrite --force node@24 >/dev/null 2>&1 \
+                || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+            fi
           fi
         fi
       fi
