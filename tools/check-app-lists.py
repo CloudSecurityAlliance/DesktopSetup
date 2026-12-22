@@ -100,7 +100,8 @@ class Spec:
             self.change = [
                 re.compile(rf"(?<![\w$]){n}(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\+?="),
                 re.compile(rf"\bunset\s+(?:-[fv]\s+)?(?:\S+\s+)*?['\"]?{n}\b"),
-                re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?:-\w+\s+)*"
+                # -p only prints it.
+                re.compile(rf"\b(?:declare|typeset|local|readonly|export)\s+(?!(?:-\w+\s+)*-\w*p\b)(?:-\w+\s+)*"
                            rf"(?:[A-Za-z_]\w*\s+)*{n}\b"),
                 re.compile(rf"\b(?:read|mapfile|readarray)\b[^;|&]*\s(?:-\w*a)?['\"]?{n}\b"),
                 re.compile(rf"\bprintf\s+-v\s*['\"]?{n}\b"),
@@ -114,6 +115,8 @@ class Spec:
                 # PowerShell names don't care about case.
                 re.compile(rf"{var}\s*[-+*/]?=(?!=)", re.I),
                 re.compile(rf"{var}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
+                re.compile(rf"\[(?:System\.)?Array\]::\w+\(\s*{var}", re.I),   # Reverse, Sort, Clear in place
+                re.compile(rf"\b(?:Remove|Set|Clear|New|Rename)-Item\b[^#\n]*\bVariable:(?:script:|global:)?{n}\b", re.I),
                 # The list is the variable named, by -Name or first; a value read from it doesn't count.
                 re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b(?:\s+['\"]?|[^#\n]*?-Name\s*:?\s*['\"]?)"
                            rf"(?:script:|global:)?{n}\b", re.I),
@@ -204,6 +207,27 @@ def is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
+def joined_lines(path: str, lines: list[str]) -> dict[int, str]:
+    """Each line that starts a command, with any lines it goes on to (a backslash in Bash, a backtick
+    in PowerShell, as its last character), by its 1-based number. A comment never goes on: a
+    backtick that ends one is only text."""
+    mark = "\\" if path == MAC else "`"
+
+    def goes_on(line: str) -> bool:
+        code = re.sub(r"(?:^|\s)#.*$", "", line).rstrip()
+        return not is_comment(line) and code == line.rstrip() and code.endswith(mark)
+
+    whole, i = {}, 0
+    while i < len(lines):
+        start, joined = i, lines[i]
+        while goes_on(lines[i]) and i + 1 < len(lines):
+            i += 1
+            joined = joined.rstrip()[:-1] + " " + lines[i]
+        whole[start + 1] = joined
+        i += 1
+    return whole
+
+
 def declaration(spec: Spec, lines: list[str]) -> tuple[int | None, range | None, list[str]]:
     """(the 1-based declaration line, the range through its closing `)`, its entry lines)."""
     for i, line in enumerate(lines):
@@ -281,9 +305,15 @@ ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]
 # What a variable looks like. Bash: $x, ${x}, ${x[@]}, ${#x[@]}, $(...); a default such as
 # ${x:-terraform} is written out, and `.js` after a name is text. PowerShell: also ${x},
 # $script:x and $env:x, with indices and properties such as $app.Label.
+# "$@" passes on a function's own arguments, and @app splats a list entry's keys as parameters. In
+# a PowerShell string, "$publisher.PowerToys" is the variable and then the text .PowerToys.
 VARIABLE = {
-    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?\}|\$\([^)]*\)|\$\w+"),
-    WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*"),
+    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?\}|\$\([^)]*\)|\$\w+|\$[@*]"),
+    WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*|@\w+"),
+}
+IN_STRING = {
+    MAC: VARIABLE[MAC],
+    WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+"),
 }
 
 
@@ -309,8 +339,9 @@ def literal_install(path: str, line: str) -> bool:
                 continue
             value = re.sub(r"^-\w+:", "", arg)
             bare = value.strip("\"'")
+            variable = IN_STRING[path] if value.startswith('"') else VARIABLE[path]
             if (value.startswith("-") and value == arg or re.match(r"[\d*]*[<>]", value) or value in ("\\", "{")
-                    or (bare and not VARIABLE[path].sub("", bare))):
+                    or (bare and not variable.sub("", bare))):
                 continue
             return True
     return False
@@ -321,6 +352,7 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
     searched for: --rev passes today's, since the audited commit may have no list at all."""
     out = []
     lines = text.splitlines()
+    whole = joined_lines(path, lines)
     exempt: set[int] = set()
     owner: dict[str, str] = {}
     for spec in (s for s in LISTS if s.path == path):
@@ -336,8 +368,8 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
         out += [f"{path}: `{spec.shown}` {b}" for b in bad]
         for v in (needles[spec.name] if needles is not None else values):
             owner.setdefault(v, spec.shown)
-        for i, line in enumerate(lines, 1):
-            if i == decl_line or is_comment(line):
+        for i, line in whole.items():
+            if i == decl_line or is_comment(lines[i - 1]):
                 continue
             if any(p.search(line) for p in spec.change):
                 out.append(f"{path}:{i}: `{spec.shown}` is assigned or changed outside its one "
@@ -353,17 +385,6 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
             out.append(f"{path}: {fn} does not build {what} from `{shown}`")
 
     where = functions_by_line(path, lines)
-    mark = "\\" if path == MAC else "`"  # a line that goes on to the next
-    whole, more = {}, 0
-    for i, line in enumerate(lines, 1):
-        if more:  # read already, as part of the line it continues
-            more -= 1
-            continue
-        joined = line
-        while joined.rstrip().endswith(mark) and i + more < len(lines):
-            joined = joined.rstrip()[:-1] + " " + lines[i + more]
-            more += 1
-        whole[i] = joined
     for i, line in enumerate(lines, 1):
         if i not in whole or is_comment(line) or not literal_install(path, whole[i]):
             continue
@@ -607,6 +628,9 @@ def self_test(verbose: bool) -> bool:
         ("${CoreApps}[0].Id = …", "${CoreApps}[0].Id = 'Notion.Notion'"),
         ("$CoreApps[0].Remove(…)", "$CoreApps[0].Remove('Id')"),
         ("Set-Variable -Scope Script -Name CoreApps", "Set-Variable -Scope Script -Name CoreApps -Value @()"),
+        ("Set-Variable continued onto a second line", "Set-Variable -Scope Script `\n        -Name CoreApps -Value @()"),
+        ("[array]::Reverse($CoreApps)", "[array]::Reverse($CoreApps)"),
+        ("Remove-Item Variable:CoreApps", "Remove-Item Variable:CoreApps"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
@@ -615,6 +639,8 @@ def self_test(verbose: bool) -> bool:
     case("an element added at the end, by its count, is reported", MAC,
          mac + '\nf() {\n  CSA_CORE_APPS[${#CSA_CORE_APPS[@]}]="Notion:notion:Notion"\n}\n',
          ["assigned or changed outside its one declaration"])
+    case("printing a list's declaration is not a change", MAC,
+         mac + "\nf() {\n  declare -p CSA_CORE_APPS\n}\n", None)
     case("copying a list into another variable is not a change to it", WIN,
          win + "\nfunction F {\n    Set-Variable -Name Backup -Value $CoreApps\n}\n", None)
     case("reading an element is not a change", MAC,
@@ -662,6 +688,15 @@ def self_test(verbose: bool) -> bool:
         case(f"{label} is reported", MAC, mac + "\nextra() {\n  " + line + "\n}\n", ["installs by a literal call"])
     case("a literal on the line a call continues to is reported", MAC,
          mac + '\nextra() {\n  install_formula "$label" \\\n    terraform\n}\n', ["installs by a literal call"])
+    case("a call after a comment ending in a backtick is reported", WIN,
+         win + "\nfunction F {\n    # Same fallback as `Install-Dev`\n    Install-WingetPackage $label Microsoft.PowerToys\n}\n",
+         ["installs by a literal call"])
+    case("text after a variable in a PowerShell string is reported", WIN,
+         win + '\nfunction F {\n    Install-WingetPackage $app.Label "$publisher.PowerToys"\n}\n', ["installs by a literal call"])
+    case("passing on arguments or splatting an entry is not reported", WIN,
+         win + "\nfunction F {\n    foreach ($app in $CoreApps) { Install-WingetPackage @app }\n}\n", None)
+    case("passing on a function's own arguments is not reported", MAC,
+         mac + '\nextra() {\n  install_formula "$@"\n}\n', None)
     case("a call after looking up something else is reported", WIN,
          win + "\nfunction F {\n    if (Get-Command winget) { Install-WingetPackage 'Notion' 'Notion.Notion' }\n}\n",
          ["installs by a literal call"])

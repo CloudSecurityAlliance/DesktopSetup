@@ -4969,8 +4969,17 @@ class Rig(object):
         return p.returncode, out, err
 
 
+@contextlib.contextmanager
 def rig_dir():
-    return tempfile.TemporaryDirectory(prefix="csa-reg-wiring-")
+    """A case's temporary folder. What its runs left is stopped before the folder is removed, since
+    it could be writing there; when the case is failing, so is everything else it started (#202)."""
+    with tempfile.TemporaryDirectory(prefix="csa-reg-wiring-") as t:
+        try:
+            yield t
+        except BaseException:
+            end_sessions(descendants=True)
+            raise
+        end_sessions()
 
 
 def line_index(lines, text, what):
@@ -6188,13 +6197,16 @@ def on_case_alarm(signum, frame):
 RIG_SESSIONS = set()
 
 
-def end_sessions():
-    """After each case, however it ended: whatever is still running in its Rig shells' sessions, a
-    finished run's background process included, is stopped, and the sessions are forgotten, so that a
-    later process given one of their numbers can't be taken for one of them."""
-    if RIG_SESSIONS:
+def end_sessions(descendants=False):
+    """Whatever is still running in the Rig shells' sessions, a finished run's background process
+    included, is stopped, and the sessions are forgotten, so that a later process given one of their
+    numbers can't be taken for one of them. With descendants, everything this process started too:
+    for a case that failed, which may have left its own. (Accepted: a session's number reused by
+    another process within one case. macOS gives them out in order, so that takes tens of thousands
+    of new processes in a case's few seconds.)"""
+    if RIG_SESSIONS or descendants:
         try:
-            stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS})
+            stop_all(lambda pids: {pid for pid in pids if session_of(pid) in RIG_SESSIONS}, descendants=descendants)
         finally:
             RIG_SESSIONS.clear()
 
@@ -6296,12 +6308,14 @@ def run_cases(only=None):
             sys.stderr.write(f"  ...   {c.__name__}\n")
             sys.stderr.flush()
             started = time.monotonic()
+            passed = False
             try:
                 signal.alarm(CASE_TIMEOUT)
                 try:
                     c()
                 finally:
                     signal.alarm(0)
+                passed = True
                 print(f"  ok    {c.__name__}  ({time.monotonic() - started:.1f}s)")
             except CaseTimeout:
                 failed.append(c.__name__)
@@ -6319,7 +6333,7 @@ def run_cases(only=None):
                 print(f"  FAIL  {c.__name__}: unexpected error")
                 print("        " + traceback.format_exc().replace("\n", "\n        "))
             finally:
-                end_sessions()
+                end_sessions(descendants=not passed)  # a case that failed may have left its own
     finally:
         signal.signal(signal.SIGALRM, previous)
     print()
@@ -6405,6 +6419,7 @@ STARTS = {
     "all": "w child & set -m; w own-group & set +m; (set -m; w orphan &); w shell",
     "no-orphan": "w child & set -m; w own-group & set +m; w shell",
     "left": f"w child {QUIET} & set -m; w own-group {QUIET} & set +m; (set -m; w orphan {QUIET} &)",
+    "solo": "w shell",
 }
 
 # One case that starts the writers, in a runner of its own: through a Rig run that is stopped (by its
@@ -6421,13 +6436,19 @@ def stuck():
         if how == "rig":
             rig = m.Rig(t)
             rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
-        elif how == "left":  # the case passes; what the run left writes outside the case's folder
-            m.Rig(t).run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": os.path.dirname(seen) + "/busy"},
-                         timeout=limit)
+        elif how == "left":  # the case passes, and what the run left writes into the case's folder
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
             deadline = time.monotonic() + 10  # until each has written down who it is
             while time.monotonic() < deadline and sum(
                     len(open(os.path.join(seen, n)).read().split()) == 2 for n in os.listdir(seen)) < 3:
                 time.sleep(0.05)
+        elif how == "child":  # one the case started itself, then a Rig run that is stopped
+            subprocess.Popen(["/bin/bash", "-c", writers.replace("w shell", "w direct")],
+                             env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rig = m.Rig(t)
+            rig.run(m.MAC_ENTRY[0], writers, env={"SEEN": seen, "BUSY": str(rig.root) + "/busy"}, timeout=limit)
         else:
             subprocess.Popen(["/bin/bash", "-c", writers], env=dict(os.environ, SEEN=seen, BUSY=t + "/busy"),
                              start_new_session=True)
@@ -6443,6 +6464,8 @@ STUCK_FIXTURES = [
     ("a Rig run's own time limit", "rig", "all", 2, 60, 1, "the shell run did not finish within 2s"),
     ("the case's time limit, outside any Rig", "popen", "no-orphan", 0, 3, 1, "FAIL  stuck: did not finish within 3s"),
     ("a Rig run that finished, leaving writers behind", "left", "left", 30, 60, 0, "ok    stuck"),
+    ("a Rig run's own time limit, with a process the case started", "child", "solo", 2, 60, 1,
+     "the shell run did not finish within 2s"),
 ]
 
 
@@ -6467,7 +6490,11 @@ def kill_recorded(seen):
 
 def leftovers_self_test():
     """A stopped case takes everything it started and its temporary folder with it, and is reported as
-    stopped, not as a crash (#202). Each way of stopping one is tried on its own."""
+    stopped, not as a crash (#202). Each way of stopping one is tried on its own.
+
+    The cleanup comes in layers that overlap: Rig.run's own, the case alarm's, rig_dir()'s before the
+    folder goes, and the sweep when a case ends. Take one out and another may still clean up, so a
+    fixture can pass without it. Each was checked by taking it out together with the last two."""
     return all([stuck_fixture(*f) for f in STUCK_FIXTURES])
 
 
@@ -6497,11 +6524,12 @@ def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text)
     r = subprocess.CompletedProcess(runner.args, runner.returncode, out, err)
     groups = {name: group for name, (_pid, group) in ids.items()}
     # What makes it a test: each started, as its own process, and some outside the shell's group.
-    names = sorted(re.findall(r"\bw ([\w-]+)", STARTS[which]))
+    names = sorted(re.findall(r"\bw ([\w-]+)", STARTS[which]) + (["direct"] if how == "child" else []))
     shaped = (started == names and len({pid for pid, _ in ids.values()}) == len(names)
-              and groups["child"] != groups["own-group"]
+              and ("own-group" not in groups or groups["own-group"] != groups["child"])
               and ("orphan" not in groups or groups["orphan"] != groups["child"])
-              and ("shell" not in groups or groups["shell"] == groups["child"]))
+              and ("child" not in groups or "shell" not in groups or groups["shell"] == groups["child"])
+              and ("direct" not in groups or groups["direct"] != groups["shell"]))
     said = said_text in r.stdout
     if r.returncode == exit_code and said and shaped and not running and not folders:
         print(f"  ok    {what}: no process and no folder left")

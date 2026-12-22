@@ -654,7 +654,8 @@ Worth knowing individually:
   Windows `ALLOWED` lines are both `Show-Summary`'s: its VS Code winget Id and its AWS CLI line.
   Wrangler's install is an `ALLOWED_INSTALLS` line, so deleting it is reported. An install that
   avoids those functions (`winget install` written out) is not seen. It reads line by line (a call
-  continued onto the next line is read whole), so a `<# #>` block comment is read as code, and a
+  continued onto the next line is read whole, for list changes too; a comment never continues), so
+  a `<# #>` block comment is read as code, and a
   message quoting an install call is reported. An argument counts as a variable only when nothing
   but variables is in it, so `"$formula@16"` and `${package:-terraform}` are literal. **A change made
   through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
