@@ -722,7 +722,7 @@ def world():
         except BaseException:  # what a failing case started goes before its folder does (#202)
             end_sessions(descendants=True)
             raise
-        end_sessions()  # and what its runs left, before the folder goes
+        held_sweep()  # and what its runs left, before the folder goes
 
 
 def snapshot(*roots):
@@ -4993,7 +4993,7 @@ def rig_dir():
         except BaseException:
             end_sessions(descendants=True)
             raise
-        end_sessions()
+        held_sweep()
 
 
 def line_index(lines, text, what):
@@ -6203,14 +6203,19 @@ def on_term(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def sweep_after_case(passed):
-    """The last sweep of a case. A stop signal waits until it is done (#202); a case that failed
-    may have left its own descendants, so those go too."""
+def held_sweep(descendants=False):
+    """A sweep a stop signal waits for (#202): one cut short would leave a writer that can recreate
+    a folder after it is removed."""
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
-        end_sessions(descendants=not passed)
+        end_sessions(descendants=descendants)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+def sweep_after_case(passed):
+    """The last sweep of a case; a case that failed may have left its own descendants, so those go too."""
+    held_sweep(descendants=not passed)
 
 
 def on_case_alarm(signum, frame):
@@ -6535,7 +6540,36 @@ def leftovers_self_test():
     fixture can pass without it. Each was checked by taking it out together with the last two."""
     return all([stuck_fixture(*f) for f in STUCK_FIXTURES] + [interrupted_sweep_keeps_sessions(),
                                                                rig_shell_takes_signals(),
-                                                               last_sweep_finishes_first()])
+                                                               last_sweep_finishes_first(),
+                                                               folder_sweep_finishes_first()])
+
+
+def folder_sweep_finishes_first():
+    """A SIGTERM while a folder's runs are swept on a normal exit stops the runner only once the
+    sweep is done, and the folder still goes: rig_dir() and world() alike."""
+    real, ok = globals()["end_sessions"], True
+    for name, folder in (("rig_dir", rig_dir), ("world", world)):
+        done, path, code = [], None, None
+
+        def sweep(descendants=False):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            done.append(descendants)
+        globals()["end_sessions"] = sweep
+        previous = signal.signal(signal.SIGTERM, on_term)
+        try:
+            with folder() as f:
+                path = str(getattr(f, "tmp", f))
+        except SystemExit as e:
+            code = e.code
+        finally:
+            globals()["end_sessions"] = real
+            signal.signal(signal.SIGTERM, previous)
+        good = done == [False] and code == 143 and path is not None and not os.path.exists(path)
+        ok &= good
+        print(f"  {'ok  ' if good else 'FAIL'}  a stop signal during {name}()'s sweep waits for it, "
+              f"and the folder goes (exit {code})")
+    return ok
 
 
 def last_sweep_finishes_first():
