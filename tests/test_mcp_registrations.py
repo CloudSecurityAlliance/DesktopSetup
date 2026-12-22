@@ -717,7 +717,11 @@ def world():
     with tempfile.TemporaryDirectory(prefix="csa-reg-test-") as t:
         # realpath: on macOS the temp dir is under /var, a link to /private/var, and a link in
         # the fixture HOME's own path would make every ~-path comparison below meaningless.
-        yield World(os.path.realpath(t))
+        try:
+            yield World(os.path.realpath(t))
+        except BaseException:  # what a failing case started goes before its folder does (#202)
+            end_sessions(descendants=True)
+            raise
 
 
 def snapshot(*roots):
@@ -6183,6 +6187,12 @@ class CaseTimeout(BaseException):
     the code under test can swallow it."""
 
 
+def on_term(signum, frame):
+    """A runner told to stop unwinds like a case that failed, so each folder's and each case's
+    cleanup runs on the way out (#202)."""
+    raise SystemExit(128 + signum)
+
+
 def on_case_alarm(signum, frame):
     # Before the case unwinds: its temporary folder can't be removed while something writes to it (#202).
     try:
@@ -6301,6 +6311,7 @@ def run_cases(only=None):
     # SIGALRM ends a case that overruns, even one blocked in a wait or a read: a handler that
     # raises is not retried past (PEP 475). Nothing under test uses SIGALRM.
     previous = signal.signal(signal.SIGALRM, on_case_alarm)
+    previous_term = signal.signal(signal.SIGTERM, on_term)
     try:
         for c in selected:
             # Its name first, on stderr and flushed, so a hang shows where it is even in a log
@@ -6336,6 +6347,7 @@ def run_cases(only=None):
                 end_sessions(descendants=not passed)  # a case that failed may have left its own
     finally:
         signal.signal(signal.SIGALRM, previous)
+        signal.signal(signal.SIGTERM, previous_term)
     print()
     if failed:
         print(f"FAILED: {len(failed)} of {len(selected)} case(s): {', '.join(failed)}")
@@ -6466,6 +6478,7 @@ STUCK_FIXTURES = [
     ("a Rig run that finished, leaving writers behind", "left", "left", 30, 60, 0, "ok    stuck"),
     ("a Rig run's own time limit, with a process the case started", "child", "solo", 2, 60, 1,
      "the shell run did not finish within 2s"),
+    ("the runner told to stop (SIGTERM), during a Rig run", "rig", "all", 600, 60, 143, ""),
 ]
 
 
@@ -6510,6 +6523,11 @@ def stuck_fixture(what, how, which, rig_limit, case_limit, exit_code, said_text)
                                   env=dict(os.environ, CSA_TEST_CASE_TIMEOUT=str(case_limit), TMPDIR=str(tmp)),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
+            if exit_code == 143:  # once every writer is running, the runner is told to stop
+                deadline = time.monotonic() + 10
+                while len(recorded(seen)) < len(re.findall(r"\bw ([\w-]+)", STARTS[which])) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                runner.send_signal(signal.SIGTERM)
             out, err = runner.communicate(timeout=20)
         except subprocess.TimeoutExpired:  # what it left holds its output open: a failure, not a hang
             running += kill_recorded(seen)

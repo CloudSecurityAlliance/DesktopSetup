@@ -114,9 +114,13 @@ class Spec:
             self.change = [
                 # PowerShell names don't care about case.
                 re.compile(rf"{var}\s*[-+*/]?=(?!=)", re.I),
-                re.compile(rf"{var}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert)\(", re.I),
-                re.compile(rf"\[(?:System\.)?Array\]::\w+\(\s*{var}", re.I),   # Reverse, Sort, Clear in place
-                re.compile(rf"\b(?:Remove|Set|Clear|New|Rename)-Item\b[^#\n]*\bVariable:(?:script:|global:)?{n}\b", re.I),
+                # One of several assigned at once: $CoreApps, $rest = ...
+                re.compile(rf"(?:\$[\w:]+\s*,\s*)+{var}\s*=(?!=)|{var}(?:\s*,\s*\$[\w:]+)+\s*=(?!=)", re.I),
+                re.compile(rf"{var}\.(?:Add|AddRange|Remove|RemoveAt|Clear|Insert|SetValue)\(", re.I),
+                # Changed in place, or the destination of a copy; a copy from it only reads it.
+                re.compile(rf"\[(?:System\.)?Array\]::(?:Reverse|Sort|Clear|Resize|Fill)\(\s*(?:\[ref\]\s*)?{var}", re.I),
+                re.compile(rf"\[(?:System\.)?Array\]::(?:Copy|ConstrainedCopy)\([^,()]*,\s*(?:[^,()]*,\s*)?{var}\s*,", re.I),
+                re.compile(rf"\b(?:Remove|Set|Clear|New|Rename)-Item\b[^#\n]*\bVariable:\\?(?:script:|global:)?{n}\b", re.I),
                 # The list is the variable named, by -Name or first; a value read from it doesn't count.
                 re.compile(rf"\b(?:Remove|Set|Clear|New)-Variable\b(?:\s+['\"]?|[^#\n]*?-Name\s*:?\s*['\"]?)"
                            rf"(?:script:|global:)?{n}\b", re.I),
@@ -205,6 +209,11 @@ def _read(path: str, rev: str | None) -> str:
 
 def is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
+
+
+def code_of(line: str) -> str:
+    """The line without a trailing comment: what a comment says is not code."""
+    return re.sub(r"(?:^|\s)#.*$", "", line)
 
 
 def joined_lines(path: str, lines: list[str]) -> dict[int, str]:
@@ -301,14 +310,15 @@ def token(v: str) -> re.Pattern[str]:
 
 # A quoted string, a redirection (its target joined or not), a word (braced variables kept whole), or
 # a lone brace, which ends a block.
-ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]*|(?:\$\{[^}]*\}|[^\s;|&){}])+|[{}]")
+ARGUMENT = re.compile(r"\"(?:[^\"`\\]|`.|\\.)*\"|'[^']*'|[\d*]*[<>]+&?[^\s;|){}]*|(?:\$\{[^}]*\}|\$\([^)]*\)|[^\s;|&){}])+|[{}]")
 # What a variable looks like. Bash: $x, ${x}, ${x[@]}, ${#x[@]}, $(...); a default such as
 # ${x:-terraform} is written out, and `.js` after a name is text. PowerShell: also ${x},
 # $script:x and $env:x, with indices and properties such as $app.Label.
 # "$@" passes on a function's own arguments, and @app splats a list entry's keys as parameters. In
 # a PowerShell string, "$publisher.PowerToys" is the variable and then the text .PowerToys.
 VARIABLE = {
-    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?\}|\$\([^)]*\)|\$\w+|\$[@*]"),
+    # ${entry%%:*} and the like cut a part out of a variable; ${x:-text} adds text, so isn't one.
+    MAC: re.compile(r"\$\{#?\w+(?:\[[^\]]*\])?(?:(?:%%?|##?|\^\^?|,,?)[^}]*)?\}|\$\([^)]*\)|\$\w+|\$[@*]"),
     WIN: re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:script:|global:|env:)?\w+(?:\.\w+|\[[^\]]*\])*|@\w+"),
 }
 IN_STRING = {
@@ -321,7 +331,7 @@ def literal_install(path: str, line: str) -> bool:
     """A call to an installer with any argument that is not a variable: a name or an ID written out.
     A `-Name` before an argument, `-Name:` in front of it, and a redirection don't count as one. An
     argument is a variable only when nothing but variables is in it, so `"$formula@16"` is literal."""
-    line = re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line)      # a definition's own name
+    line = code_of(re.sub(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\))", "", line))  # a definition's own name
     call = re.compile(rf"(?<![\w$-])(?:{INSTALLERS[path]})(?![\w-])", re.I if path == WIN else 0)
     for m in call.finditer(line):
         if re.search(r"\bGet-Command\s+(?:-Name\s*:?\s*)?['\"]?$", line[:m.start()], re.I):
@@ -339,6 +349,8 @@ def literal_install(path: str, line: str) -> bool:
                 continue
             value = re.sub(r"^-\w+:", "", arg)
             bare = value.strip("\"'")
+            if value.startswith("'"):  # single quotes: written out as it stands, in either shell
+                return True
             variable = IN_STRING[path] if value.startswith('"') else VARIABLE[path]
             if (value.startswith("-") and value == arg or re.match(r"[\d*]*[<>]", value) or value in ("\\", "{")
                     or (bare and not variable.sub("", bare))):
@@ -371,7 +383,7 @@ def problems(path: str, text: str, needles: dict[str, list[str]] | None = None) 
         for i, line in whole.items():
             if i == decl_line or is_comment(lines[i - 1]):
                 continue
-            if any(p.search(line) for p in spec.change):
+            if any(p.search(code_of(line)) for p in spec.change):
                 out.append(f"{path}:{i}: `{spec.shown}` is assigned or changed outside its one "
                            f"declaration: {line.strip()[:100]}")
 
@@ -631,6 +643,10 @@ def self_test(verbose: bool) -> bool:
         ("Set-Variable continued onto a second line", "Set-Variable -Scope Script `\n        -Name CoreApps -Value @()"),
         ("[array]::Reverse($CoreApps)", "[array]::Reverse($CoreApps)"),
         ("Remove-Item Variable:CoreApps", "Remove-Item Variable:CoreApps"),
+        ("Remove-Item Variable:\\CoreApps", "Remove-Item Variable:\\CoreApps"),
+        ("[Array]::Copy into it", "[Array]::Copy($backup, $CoreApps, $CoreApps.Length)"),
+        ("$CoreApps.SetValue(…)", "$CoreApps.SetValue($app, 0)"),
+        ("$CoreApps, $rest = …", "$CoreApps, $rest = $entries"),
         ("$script:DevWingetApps = …", "$script:DevWingetApps = @()"),
         ("Remove-Variable CoreApps", "Remove-Variable -Name CoreApps"),
     ]:
@@ -639,6 +655,10 @@ def self_test(verbose: bool) -> bool:
     case("an element added at the end, by its count, is reported", MAC,
          mac + '\nf() {\n  CSA_CORE_APPS[${#CSA_CORE_APPS[@]}]="Notion:notion:Notion"\n}\n',
          ["assigned or changed outside its one declaration"])
+    case("copying out of a list is not a change to it", WIN,
+         win + "\nfunction F {\n    [Array]::Copy($CoreApps, $backup, $CoreApps.Length)\n}\n", None)
+    case("a list named in a trailing comment is not a change", MAC,
+         mac + '\nf() {\n  IFS=: read -r label cask app_name <<< "$entry"  # entry from CSA_CORE_APPS\n}\n', None)
     case("printing a list's declaration is not a change", MAC,
          mac + "\nf() {\n  declare -p CSA_CORE_APPS\n}\n", None)
     case("copying a list into another variable is not a change to it", WIN,
@@ -688,6 +708,19 @@ def self_test(verbose: bool) -> bool:
         case(f"{label} is reported", MAC, mac + "\nextra() {\n  " + line + "\n}\n", ["installs by a literal call"])
     case("a literal on the line a call continues to is reported", MAC,
          mac + '\nextra() {\n  install_formula "$label" \\\n    terraform\n}\n', ["installs by a literal call"])
+    for label, path, line in [
+        ("a single-quoted 'variable' (PowerShell)", WIN, "Install-WingetPackage $app.Label '$app.Id'"),
+        ("a single-quoted 'variable' (Bash)", MAC, """install_formula "$label" '$package'"""),
+    ]:
+        tail = "\nfunction F {\n    " + line + "\n}\n" if path == WIN else "\nextra() {\n  " + line + "\n}\n"
+        case(f"{label} is reported", path, (win if path == WIN else mac) + tail, ["installs by a literal call"])
+    for label, path, line in [
+        ("a subexpression", WIN, "Install-WingetPackage $($app.Label) $app.Id"),
+        ("a part cut out of a variable", MAC, 'install_cask "${entry%%:*}" "$cask" "$app_name"'),
+        ("a trailing comment naming the installer", MAC, 'install_formula "$label" "$package"  # install_formula handles upgrades'),
+    ]:
+        tail = "\nfunction F {\n    " + line + "\n}\n" if path == WIN else "\nextra() {\n  " + line + "\n}\n"
+        case(f"{label} is not reported", path, (win if path == WIN else mac) + tail, None)
     case("a call after a comment ending in a backtick is reported", WIN,
          win + "\nfunction F {\n    # Same fallback as `Install-Dev`\n    Install-WingetPackage $label Microsoft.PowerToys\n}\n",
          ["installs by a literal call"])

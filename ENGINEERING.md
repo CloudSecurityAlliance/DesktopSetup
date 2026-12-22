@@ -657,8 +657,10 @@ Worth knowing individually:
   continued onto the next line is read whole, for list changes too; a comment never continues), so
   a `<# #>` block comment is read as code, and a
   message quoting an install call is reported. An argument counts as a variable only when nothing
-  but variables is in it, so `"$formula@16"` and `${package:-terraform}` are literal. **A change made
-  through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
+  but variables is in it, so `"$formula@16"` and `${package:-terraform}` are literal. **It reads
+  lines, not a grammar:** it knows the spellings this repository uses and the common ones near
+  them, and a new spelling of an install or a list change may need a new pattern and a self-test
+  case. **A change made through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
   entries without naming the list on that line.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
   agreed to, across all six entry points. It imports `EQUIV` from `check-parity.py` so the two
