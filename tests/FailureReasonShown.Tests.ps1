@@ -32,6 +32,9 @@ BeforeAll {
     }
 
     # Lists succeed and are empty; adding a marketplace fails, with a reason when the test asks for one.
+    # An alias outranks a function, so one named claude would send these calls to the real CLI.
+    $script:SavedAlias = Get-Alias claude -ErrorAction SilentlyContinue
+    if ($script:SavedAlias) { Remove-Item alias:claude -Force }
     $script:SavedClaude = ${function:claude}
     function global:claude {
         if ("$args" -like 'plugin marketplace list*' -or "$args" -like 'plugin list*') {
@@ -50,6 +53,7 @@ AfterAll {
     Remove-Variable CsaTestReason -Scope Global -ErrorAction SilentlyContinue
     Remove-Item function:claude -ErrorAction SilentlyContinue
     if ($script:SavedClaude) { Set-Item function:global:claude $script:SavedClaude }
+    if ($script:SavedAlias) { Set-Alias claude $script:SavedAlias.Definition -Scope Global }
     foreach ($n in $script:Names) { [Environment]::SetEnvironmentVariable($n, $script:SavedEnv[$n]) }
 }
 

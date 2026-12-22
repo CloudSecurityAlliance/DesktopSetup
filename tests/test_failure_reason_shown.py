@@ -165,6 +165,9 @@ def a_plugin_install_shows_its_reason(texts: dict) -> None:
             out = run(text, "install_plugins", stream, markets="none")
             expect("  ! marketplace anthropics/claude-plugins-official\n"
                    f"      {said(3, 'plugin marketplace', stream)}\n" in out, f"{name}: marketplace on {stream}: {out}")
+        out = run(text, "install_plugins", "none", markets="none")
+        expect("  ! marketplace anthropics/claude-plugins-official\n      <no output>\n" in out,
+               f"{name}: a marketplace failing with no reason: {out}")
 
 
 CASES = (the_mcp_registration_shows_its_reason, a_marketplace_add_keeps_its_reason,
@@ -196,6 +199,9 @@ MUTATIONS = (
      """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""",
      """      CSA_ADD_ERR="${CSA_ADD_ERR%%$'\\n'*}"\n"""
      """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n"""),
+    (a_plugin_install_shows_its_reason, "a failed marketplace is shown only when it gave a reason",
+     """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""",
+     """      [[ -z "$CSA_ADD_ERR" ]] || printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n"""),
     (a_plugin_install_shows_its_reason, "a failed marketplace is only counted",
      """      printf '  ! %s\\n      %s\\n' "marketplace $repo" "${CSA_ADD_ERR:-<no output>}"\n""", ""),
     (a_plugin_install_shows_its_reason, "the old placeholder",
