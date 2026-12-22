@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T02:22Z"
+$ScriptVersion = "2026-12-22T03:50Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -710,7 +710,12 @@ function Show-Preflight {
             }
         }
 
-        if (Has-Command wrangler) {
+        $npmForecast = Get-NpmForecast
+        if ($npmForecast -eq 'missing') {
+            Write-Host "  Wrangler .......... skip: npm not found (install Node.js with npm, then run this script again)"
+        } elseif ($npmForecast -eq 'unsure') {
+            Write-Host "  Wrangler .......... npm not found: install via npm if updating Node.js restores it, otherwise skip"
+        } elseif (Has-Command wrangler) {
             $wranglerVer = Get-ToolVersion wrangler '--version'
             Write-Host "  Wrangler .......... installed ($wranglerVer); update to latest via npm"
         } else {
@@ -874,6 +879,22 @@ function Test-NodeFloor {
     $match = [regex]::Match(([string]$raw).Trim(), '^v(\d+)\.')
     if (-not $match.Success) { return $false }
     return ([int]$match.Groups[1].Value -ge $CsaNodeMin)
+}
+
+# The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
+# unsure, asked in Install-Node's own order. While winget has its Node installed, the run upgrades
+# it, or its install finds it there, whatever the version or PATH: either restores a lost npm only
+# when an upgrade is available, and the plan can't know that: unsure. Otherwise a Node that meets
+# the floor is kept as it is, npm or not, and the npm tools then skip (#232): missing. No Node, or
+# one below the floor, gets a fresh install of winget's LTS, which brings npm: there. npm is looked
+# for first, so winget is asked only when it is missing.
+function Get-NpmForecast {
+    if (Has-Command npm) { return 'there' }
+    $wingetNode = Invoke-NativeOutput { winget list --id OpenJS.NodeJS.LTS --accept-source-agreements }
+    if ($wingetNode -and ($wingetNode | Select-String 'OpenJS.NodeJS.LTS')) { return 'unsure' }
+    if (-not (Has-Command node)) { return 'there' }
+    if (Test-NodeFloor) { return 'missing' }
+    return 'there'
 }
 
 function Install-Node {

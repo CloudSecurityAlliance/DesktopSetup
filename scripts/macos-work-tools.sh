@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T02:54Z"
+SCRIPT_VERSION="2026-12-22T04:35Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -498,7 +498,10 @@ preflight() {
     echo ""
     echo "  ── Developer ──"
 
+    # Asked once for every npm tool: it can call Homebrew when npm is missing.
     local kind package probe
+    local forecast
+    forecast="$(npm_forecast)"
     for entry in "${CSA_DEV_TOOLS[@]}"; do
       IFS=: read -r label kind package probe <<< "$entry"
       case "$kind" in
@@ -515,7 +518,11 @@ preflight() {
             plan_line "$label" "install via Homebrew"
           fi ;;
         npm)
-          if has_command "$probe"; then
+          if [[ "$forecast" == missing ]]; then
+            plan_line "$label" "skip: npm not found (install Node.js with npm, then run this script again)"
+          elif [[ "$forecast" == unsure ]]; then
+            plan_line "$label" "npm not found: install via npm if updating Node.js restores it, otherwise skip"
+          elif has_command "$probe"; then
             plan_line "$label" "installed ($(get_version "$probe" --version)); update to latest via npm"
           else
             plan_line "$label" "install via npm"
@@ -703,13 +710,36 @@ node_plan_text() {
   esac
 }
 
+# The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
+# unsure. install_node leaves a Node that isn't Homebrew's as it is, npm or not, and the npm tools
+# then skip (#232): missing. Only a fresh install of node@24 is sure to bring npm: there. Anything
+# else relies on a keg that is already installed and has lost its npm, and an upgrade restores it
+# only when one is available, while `brew link` leaves a keg Homebrew records as linked as it is,
+# whatever links are missing: the plan can't know, so unsure. npm is looked for first, so the
+# Homebrew calls are made only when it is missing.
+npm_forecast() {
+  local action
+  if has_command npm; then
+    echo there
+    return 0
+  fi
+  action="$(node_action)"
+  if [[ "$action" == foreign ]]; then
+    echo missing
+  elif [[ "$action" == node24 ]] && ! brew list --formula node@24 >/dev/null 2>&1; then
+    echo there
+  else
+    echo unsure
+  fi
+}
+
 install_node() {
   ensure_brew_in_path
 
   # Removing Homebrew's node with --ignore-dependencies broke the formulae that need it, and the
   # next `brew upgrade` put it back as their dependency anyway; force-linking node@24 took a
   # working Node's place (#228). Windows keeps a Node that meets the floor the same way.
-  local action outdated
+  local action outdated linked was_linked
   action="$(node_action)" || action=""
   case "$action" in
     keep)
@@ -717,12 +747,35 @@ install_node() {
         # `brew outdated NAME` exits 1 when NAME is outdated, so read what it prints, not its status.
         outdated="$(brew outdated node@24 2>/dev/null)" || true
         if [[ "$outdated" == *node@24* ]]; then
+          # Whether Homebrew's bin/node is node@24's own link, asked before the upgrade can drop it.
+          linked="$(brew --prefix 2>/dev/null)/bin/node" || linked=""
+          was_linked=""
+          if [[ -n "$linked" && "$(readlink "$linked" 2>/dev/null)" == *Cellar/node@24/* ]]; then
+            was_linked=1
+          fi
           info "Upgrading Node.js (node@24)"
           # An out-of-date Node is not a reason to stop the whole installer.
           brew upgrade node@24 || warn "Could not upgrade Node.js; continuing with the installed version"
-          # An upgrade that drops node@24's link leaves no node at all (#81); put it back only then.
-          node_meets_floor || brew link --overwrite --force node@24 >/dev/null 2>&1 \
-            || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+          # The upgrade may have moved node and npm: forget the paths bash cached for them (preflight
+          # ran npm), or `command -v` reports one that is gone.
+          hash -r
+          # An upgrade that drops node@24's link leaves no node there (#81), and the npm tools lose
+          # its npm with it (#235). Put back that link and only that one: never in place of another
+          # Node or a newer Homebrew one (#228). First without --overwrite, so a file in Homebrew's
+          # bin that isn't node@24's, such as an npm updated with `npm install -g npm`, stops the
+          # link (Homebrew then links nothing) and is kept while another Node can run it. With no
+          # such Node left, that npm can't run and the npm tools would fail half-way, so the link
+          # replaces it, as it did before.
+          if [[ -n "$was_linked" && ! -e "$linked" ]]; then
+            if brew link --force node@24 >/dev/null 2>&1; then
+              :
+            elif node_meets_floor; then
+              warn "Could not link node@24 without replacing files that aren't its own; they are kept. To replace them, run: brew link --overwrite --force node@24"
+            else
+              brew link --overwrite --force node@24 >/dev/null 2>&1 \
+                || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+            fi
+          fi
         fi
       fi
       info "Node.js already installed: $(get_version node --version); kept"

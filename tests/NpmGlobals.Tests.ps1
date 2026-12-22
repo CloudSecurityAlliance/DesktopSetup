@@ -176,6 +176,91 @@ Describe "the installers' summary: the npm row with node but no npm (#232)" {
     }
 }
 
+Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
+    BeforeAll {
+        $ai   = "$PSScriptRoot/../scripts/windows-ai-tools.ps1"
+        $work = "$PSScriptRoot/../scripts/windows-work-tools.ps1"
+        $script:fromAi = Get-FunctionClosure -Path $ai -Roots @('Get-NpmForecast')
+        $script:fromWork = Get-FunctionClosure -Path $work -Roots @('Get-NpmForecast')
+        # Test-NodeFloor by name too, so a version that stops calling it fails the assertions, not
+        # the Mock that can't find it.
+        foreach ($text in (Get-FunctionClosure -Path $ai -Roots @('Get-NpmForecast', 'Test-NodeFloor'))) {
+            . ([scriptblock]::Create($text))
+        }
+    }
+
+    It 'is the same in both installers' {
+        ($script:fromAi -join "`n") | Should -Be ($script:fromWork -join "`n")
+    }
+
+    BeforeEach {
+        # Every case says what node and npm are, so the host's own never answer. winget answers only
+        # a query for its Node package; any other query is a defect, and gets nothing useful.
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Has-Command { $true } -ParameterFilter { $Name -eq 'node' }
+        Mock Invoke-NativeOutput { 'not the query the forecast should make' }
+        $script:WingetHasNode = $false
+        Mock Invoke-NativeOutput {
+            if ($script:WingetHasNode) { 'Node.js LTS  OpenJS.NodeJS.LTS  20.1.0  winget' }
+            else { 'No installed package found matching input criteria.' }
+        } -ParameterFilter { "$Call" -match 'winget list --id OpenJS\.NodeJS\.LTS(?=\s)' }
+    }
+
+    It "is 'there' when npm is there, without asking winget" {
+        Mock Has-Command { $true } -ParameterFilter { $Name -eq 'npm' }
+        Get-NpmForecast | Should -Be 'there'
+        Should -Invoke Invoke-NativeOutput -Times 0 -Exactly
+    }
+
+    It "is 'unsure' while winget has its Node, whatever its version or PATH: only an available upgrade restores npm" -ForEach @(
+        @{ Floor = $true; OnPath = $true }, @{ Floor = $false; OnPath = $true }, @{ Floor = $false; OnPath = $false }
+    ) {
+        $script:WingetHasNode = $true
+        Mock Has-Command { $OnPath } -ParameterFilter { $Name -eq 'node' }
+        Mock Test-NodeFloor { $Floor }
+        Get-NpmForecast | Should -Be 'unsure'
+    }
+
+    It "is 'there' when there is no Node and winget has none: a fresh LTS install brings npm" {
+        Mock Has-Command { $false } -ParameterFilter { $Name -eq 'node' }
+        Get-NpmForecast | Should -Be 'there'
+    }
+
+    It "is 'missing' when a Node that meets the floor isn't winget's and has no npm: it is kept as it is" {
+        Mock Test-NodeFloor { $true }
+        Get-NpmForecast | Should -Be 'missing'
+    }
+
+    It "is 'there' when a Node below the floor isn't winget's: a fresh LTS install brings npm" {
+        Mock Test-NodeFloor { $false }
+        Get-NpmForecast | Should -Be 'there'
+    }
+
+    It '<Script>: asks it once, opens each npm tool row with its missing and unsure, and says what unsure does' -ForEach @(
+        @{ Script = 'windows-ai-tools.ps1'; Rows = 2; Migrations = 1; Tools = @('Codex CLI', 'Gemini CLI') }
+        @{ Script = 'windows-work-tools.ps1'; Rows = 1; Migrations = 0; Tools = @('Wrangler') }
+    ) {
+        $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
+        [regex]::Matches($text, '(?m)^\s*\$npmForecast = Get-NpmForecast\r?$').Count | Should -Be 1
+        $chain = '(?m)^\s*if \(\$npmForecast -eq ''missing''\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found[^\r\n]*\r?\n' +
+                 '\s*\} elseif \(\$npmForecast -eq ''unsure''\) \{'
+        [regex]::Matches($text, $chain).Count | Should -Be $Rows
+        # Each npm-not-found row names its own tool, once.
+        foreach ($words in @('skip: npm not found', 'npm not found: install via npm if updating Node.js restores it')) {
+            $named = @([regex]::Matches($text, 'Write-Host "  ([A-Z][\w ]*?) \.+ ' + [regex]::Escape($words)) |
+                ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+            ($named -join ', ') | Should -Be ($Tools -join ', ') -Because "each row saying '$words' names its own tool"
+        }
+        [regex]::Matches($text, [regex]::Escape('npm not found: install via npm if updating Node.js restores it')).Count |
+            Should -Be $Rows
+        # ... and the migration's words only under the flag the Codex migrate row reads.
+        $words = [regex]::Escape('npm not found: migrate from winget -> npm if updating Node.js restores it')
+        [regex]::Matches($text, $words).Count | Should -Be $Migrations
+        [regex]::Matches($text, '(?m)^\s*if \(\$script:codexMigration\) \{\r?\n\s*Write-Host "  Codex CLI \.+ ' + $words).Count |
+            Should -Be $Migrations
+    }
+}
+
 Describe 'windows-work-tools.ps1: Install-NpmPackage' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-work-tools.ps1"
