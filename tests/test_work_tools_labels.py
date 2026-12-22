@@ -143,6 +143,8 @@ def problems(text: str, pester: str) -> list[str]:
                 expected = 1 if (dev == "true" and vscode == "1") else 0
                 if lines.count(editor) != expected:
                     found.append(f"{where}: {editor!r} shown {lines.count(editor)} times, not {expected}")
+    unattended = render(text, "INSTALL_DEV=false; summary", {"NONINTERACTIVE": "1"})
+    once(unattended, want["sign_in"], "the unattended Core summary")
     return found
 
 
@@ -186,6 +188,9 @@ def self_test() -> bool:
          '  echo ""\n  info "Select a profile:"\n',
          '  local early\n  read -r -p "Profile [1/2]: " early\n  echo ""\n  info "Select a profile:"\n'),
         ("macOS prints a second menu copy on stderr", "script", menu2, menu2 + menu2.replace('")"\n', '")" >&2\n')),
+        ("macOS skips the next steps when unattended", "script",
+         '  echo ""\n  info "Next steps:"\n',
+         '  if [[ -n "${NONINTERACTIVE-}" ]]; then return 0; fi\n  echo ""\n  info "Next steps:"\n'),
     ]
     ok = True
     for name, where, old, new in mutants:

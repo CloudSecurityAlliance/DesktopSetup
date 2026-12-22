@@ -327,6 +327,10 @@ jobs:
           python3 tests/test_failures_are_reported.py
           python3 tests/test_failures_are_reported.py --self-test
 
+      # The menu and summary are rendered on /bin/bash, so bash-4-only syntax in csa_labels fails here.
+      - name: The work tools name and join their apps as Windows does, on the bash that Macs ship (#229)
+        run: python3 tests/test_work_tools_labels.py
+
       # tools/check-doc-deps-resolve.py (CSA_DOC_PY_DEPS resolved against PyPI) is NOT here: it is
       # .github/workflows/doc-deps.yml, so a PyPI outage cannot hide this job's results.
 

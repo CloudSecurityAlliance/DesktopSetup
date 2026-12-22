@@ -131,6 +131,13 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         $editorLines | Should -Be ([int]($Dev -and $vsCode)) -Because 'only the developer summary reports the editor, as VS Code, and only when it is installed'
     }
 
+    It 'tells unattended Core users to sign in too' {
+        $env:NONINTERACTIVE = '1'
+        $script:InstallDev = $false
+        $shown = Get-Shown { Show-Summary }
+        @($shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because 'an unattended run still ends with the next steps'
+    }
+
     It 'joins one app, or none, and skips a missing entry, even under strict mode' {
         Set-StrictMode -Version Latest
         try {
