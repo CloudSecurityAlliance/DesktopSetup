@@ -368,9 +368,11 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
     its package missing, or not from PyPI. They do not look for 3.14t yet (#184).
 - **Node's floor is derived from the consumer that asks for most, never picked:** **22**, from
   Wrangler's `engines.node`. Enforced on both platforms.
-- **Node is pinned to the LTS line on both platforms**
+- **A Node the installers install is the LTS line on both platforms**
   ([#56](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/56)):
-  `brew install node@24`, `winget install OpenJS.NodeJS.LTS`.
+  `brew install node@24`, `winget install OpenJS.NodeJS.LTS`. **A Node already first on PATH that
+  meets the floor is kept on both** ([#228](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/228)),
+  whatever installed it.
 
   **`node@24` is keg-only, and three things about it were measured on a `macos-latest` runner
   rather than reasoned about.** `brew install node@24` **exits 1 even when it succeeds** — it
@@ -380,11 +382,13 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
   after a successful install there is **no `node` on PATH at all** until
   `brew link --overwrite --force node@24` runs, which is required, not defensive. And npm's
   global prefix is the Homebrew prefix in every state, so `wrangler`, `codex` and `gemini`
-  installed with `npm -g` survive the switch. **Homebrew's unversioned `node` is kept**
-  ([#228](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/228)): it is upgraded
-  only if it is below `CSA_NODE_MIN`, and `node@24` is never force-linked over it. Removing it
-  with `--ignore-dependencies` broke formulae that depend on it (`mongosh`, for one), and the
-  next `brew upgrade` put it back as their dependency anyway.
+  installed with `npm -g` survive the switch. **`install_node` judges the Node first on PATH**
+  (#228). One that meets the floor is kept, and `node@24` is upgraded if outdated and relinked
+  only if the upgrade dropped its link (#81). Below the floor, Homebrew's unversioned `node` is
+  upgraded and linked, never removed: removing it with `--ignore-dependencies` broke formulae
+  that depend on it (`mongosh`, for one), and the next `brew upgrade` put it back anyway. With
+  no Homebrew `node`, `node@24` is installed and force-linked. If something earlier on PATH,
+  such as an nvm Node, is still below the floor, it warns and names it.
 - **npm updates only what npm installed; npm itself belongs to Node's installer**
   ([#153](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/153)). The force-link
   makes every file under `lib/node_modules/npm/` a symlink into the read-only keg, and npm's

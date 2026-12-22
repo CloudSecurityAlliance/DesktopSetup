@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T00:59Z"
+SCRIPT_VERSION="2026-12-22T01:10Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -460,10 +460,12 @@ preflight() {
     plan_line "Homebrew" "install"
   fi
 
-  if has_command node; then
-    plan_line "Node.js" "installed ($(get_version node --version))"
+  if node_meets_floor; then
+    plan_line "Node.js" "installed ($(get_version node --version)), kept"
+  elif has_command node; then
+    plan_line "Node.js" "$(get_version node --version), below the v${CSA_NODE_MIN} Wrangler needs: upgrade Homebrew's node, or install node@24 (LTS)"
   else
-    plan_line "Node.js" "install via Homebrew"
+    plan_line "Node.js" "install node@24 (LTS) via Homebrew"
   fi
 
   # Core tools
@@ -647,62 +649,59 @@ node_meets_floor() {
 install_node() {
   ensure_brew_in_path
 
-  # Pin the LTS line so both platforms run the same Node major; Windows installs
-  # OpenJS.NodeJS.LTS (#56). node@24 is a versioned, keg-only formula, so rather than reason
-  # about what that means, three things were measured on a macos-latest runner (2026-09-16):
-  #   - `brew install node@24` exits 1 even when it succeeds, so its status cannot be trusted;
-  #   - keg-only is literal: immediately after a successful install there is NO `node` on PATH
-  #     at all, so the force-link below is required rather than defensive;
-  #   - npm's global prefix is the Homebrew prefix in every one of those states, so wrangler,
-  #     codex and gemini installed with `npm -g` keep working across the switch. Verified by
-  #     installing wrangler first and checking it still ran afterwards.
-  # Homebrew's unversioned node is kept, never removed (#228). It may be the user's choice,
-  # and other formulae can depend on it: removing it regardless of them broke them, and
-  # the next `brew upgrade` put it back as their dependency anyway. So it is kept when it meets
-  # the floor and upgraded when it doesn't, and node@24 is never force-linked over it.
-  if brew list --formula node >/dev/null 2>&1; then
-    local brew_node major
-    brew_node="$(brew list --versions node 2>/dev/null | awk '{print $NF}')" || brew_node=""
-    major="${brew_node%%.*}"
-    if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= CSA_NODE_MIN )); then
-      info "Node.js already installed (Homebrew's node ${brew_node}); kept"
-    else
-      info "Upgrading Homebrew's node ${brew_node:-(version unknown)}: Wrangler needs v${CSA_NODE_MIN} or later"
-      brew upgrade node || warn "Could not upgrade Node.js; continuing with the installed version"
-    fi
-    return 0
-  fi
-
-  if brew list --formula node@24 >/dev/null 2>&1; then
-    if brew outdated node@24 2>/dev/null | grep -q node@24; then
-      info "Upgrading Node.js"
-      # Same reasoning as the install below: do not trust this exit status for a keg-only
-      # formula, and an out-of-date Node is not a reason to stop the whole installer anyway.
+  # The Node that matters is the one first on PATH: the next npm runs it. One that meets the floor
+  # is kept, whatever installed it (#228): Homebrew's unversioned node, nvm, node@22, node@24.
+  # Removing Homebrew's node with --ignore-dependencies broke the formulae that need it, and the
+  # next `brew upgrade` put it back as their dependency anyway; force-linking node@24 took a
+  # working Node's place. Windows keeps a Node that meets the floor the same way.
+  if node_meets_floor; then
+    if brew list --formula node@24 >/dev/null 2>&1 && brew outdated node@24 2>/dev/null | grep -q node@24; then
+      info "Upgrading Node.js (node@24)"
+      # Do not trust this exit status for a keg-only formula, and an out-of-date Node is not a
+      # reason to stop the whole installer anyway.
       brew upgrade node@24 || warn "Could not upgrade Node.js; continuing with the installed version"
-    else
-      info "Node.js already current: $(get_version node --version)"
+      # An upgrade that drops node@24's link leaves no node at all (#81); put it back only then.
+      node_meets_floor || brew link --overwrite --force node@24 >/dev/null 2>&1 \
+        || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
     fi
-  elif has_command node && node_meets_floor; then
-    info "Node.js already installed (non-Homebrew): $(get_version node --version)"
+    info "Node.js already installed: $(get_version node --version); kept"
     return 0
-  else
-    if has_command node; then
-      info "Node.js is $(get_version node --version), below the v${CSA_NODE_MIN} Wrangler needs - installing Homebrew Node.js"
-    fi
-    info "Installing Node.js LTS (node@24)"
-    # Measured on macos-latest 2026-09-16: `brew install node@24` exits **1** even when it
-    # succeeds - it installs the formula, prints its Summary, then the keg-only caveat, and
-    # returns non-zero. `|| abort` on that exit status aborts a working install, which is
-    # exactly what the first version of this did. Check the outcome, not the status.
-    brew install node@24 || true
-    brew list --formula node@24 >/dev/null 2>&1 || abort "Failed to install Node.js"
   fi
 
-  # REQUIRED, not belt-and-braces: node@24 is keg-only, so Homebrew deliberately does not
-  # symlink it into the prefix. Measured - immediately after a successful install there is no
-  # `node` on PATH at all until this runs.
-  brew link --overwrite --force node@24 >/dev/null 2>&1 \
-    || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+  if has_command node; then
+    info "Node.js on PATH is $(get_version node --version), below the v${CSA_NODE_MIN} Wrangler needs"
+  fi
+  if brew list --formula node >/dev/null 2>&1; then
+    # Homebrew's own node, not linked or out of date: bring it up and link it, never replace it.
+    info "Upgrading and linking Homebrew's Node.js"
+    brew upgrade node >/dev/null 2>&1 || true      # one already current is not an error
+    brew link node >/dev/null 2>&1 || true
+  else
+    # Pin the LTS line for a Node this installs, so both platforms install the same major;
+    # Windows installs OpenJS.NodeJS.LTS (#56). node@24 is a versioned, keg-only formula, so
+    # rather than reason about what that means, three things were measured on a macos-latest
+    # runner (2026-09-16):
+    #   - `brew install node@24` exits 1 even when it succeeds, so its status cannot be trusted;
+    #   - keg-only is literal: immediately after a successful install there is NO `node` on PATH
+    #     at all, so the force-link below is required rather than defensive;
+    #   - npm's global prefix is the Homebrew prefix in every one of those states, so wrangler,
+    #     codex and gemini installed with `npm -g` keep working across the switch.
+    if brew list --formula node@24 >/dev/null 2>&1; then
+      info "Upgrading and linking Node.js (node@24)"
+      brew upgrade node@24 >/dev/null 2>&1 || true
+    else
+      info "Installing Node.js LTS (node@24)"
+      brew install node@24 || true
+      brew list --formula node@24 >/dev/null 2>&1 || abort "Failed to install Node.js"
+    fi
+    brew link --overwrite --force node@24 >/dev/null 2>&1 \
+      || warn "Could not link node@24 - run: brew link --overwrite --force node@24"
+  fi
+
+  if ! node_meets_floor; then
+    # Something earlier on PATH (an nvm Node, say) still wins: say which, rather than claim it worked.
+    warn "The Node.js first on PATH is $(get_version node --version) ($(command -v node || echo none)), below the v${CSA_NODE_MIN} Wrangler needs. Put a newer one first on PATH, then run this script again."
+  fi
   return 0
 }
 

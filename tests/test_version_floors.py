@@ -159,63 +159,89 @@ def main() -> int:
             check((rc == 0) == expected,
                   f"node {version or '(no output)'!r} -> {'accepted' if expected else 'rejected'}")
 
-    # ---- install_node keeps Homebrew's node (#228) ----
+    # ---- install_node judges the Node first on PATH (#228) ----
     print("\ninstall_node")
     inst = extract(AI, "install_node")
     check(inst == extract(WORK, "install_node"), "install_node is identical in both scripts")
     code = "\n".join(l for l in inst.splitlines() if not l.lstrip().startswith("#"))
     check(not re.search(r"\bbrew\s+(?:uninstall|remove|rm)\b", code), "install_node never uninstalls a formula")
+    for script in (AI, WORK):
+        rows = [l for l in script.read_text(encoding="utf-8").splitlines() if "Node.js" in l and ("echo" in l or "plan_line" in l)]
+        check(rows and not any(re.search(r"\b(?:remove|replace)\b", l, re.I) for l in rows),
+              f"{script.name}'s plan never says Node is removed or replaced")
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
-    # A brew that answers from its arguments and records every call: the file $HAS lists the
-    # installed formulae (an install adds to it), BREW_NODE is the unversioned node's version, and
-    # OUTDATED what `brew outdated` names.
+    # A brew that records every call and changes what `node` on PATH is, the way the real one would:
+    # $HAS lists installed formulae, $OUTDATED what `brew outdated` names. Linking or upgrading the
+    # unversioned node makes $LINKED/node report $BREW_NODE_AFTER; linking node@24 makes it v24.
     brew = """#!/bin/sh
 echo "brew $*" >> "$LOG"
-case "$1 $2" in
-  "list --formula") case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
-  "list --versions") case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) echo "$3 $BREW_NODE";; esac; exit 0;;
-  "install "*) echo "$2" >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
+put() { printf '#!/bin/sh\\necho %s\\n' "$1" > "$LINKED/node"; chmod 755 "$LINKED/node"; }
+case "$*" in
+  "list --formula "*) case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
   "outdated "*) case " $OUTDATED " in *" $2 "*) echo "$2";; esac; exit 0;;
+  "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
+  "upgrade node"|"link node") put "$BREW_NODE_AFTER";;
+  "link --overwrite --force node@24") put v24.9.0;;
+  "upgrade node@24") [ -n "$UPGRADE_DROPS_LINK" ] && rm -f "$LINKED/node";;
 esac
 exit 0
 """
     cases = [
-        # (what, installed formulae, unversioned version, PATH node, outdated, must run, must not run, says)
-        ("Homebrew's node 26, a formula depends on it", "node mongosh", "26.15.0", "v26.15.0", "",
-         [], ["uninstall", "install node@24", "link", "upgrade"], "kept"),
-        ("Homebrew's node 26 with node@24 also installed", "node node@24", "26.15.0", "v26.15.0", "",
-         [], ["uninstall", "link", "upgrade"], "kept"),
-        ("Homebrew's node below the floor", "node", "20.1.0", "v20.1.0", "",
-         ["brew upgrade node"], ["uninstall", "install node@24", "link"], "Upgrading Homebrew's node"),
-        ("no Node at all", "", "", None, "",
+        # (what, installed, outdated, first on PATH, linked node, unversioned after, drops link,
+        #  exact calls that must run, words that must not be in any call, said)
+        ("Homebrew's node 26 linked, mongosh depends on it", "node mongosh", "", None, "v26.15.0", "", "",
+         [], ["uninstall", "link", "upgrade", "install"], "kept"),
+        ("node 26 linked, node@24 installed too", "node node@24", "", None, "v26.15.0", "", "",
+         [], ["link", "upgrade", "install"], "kept"),
+        ("node@22 linked, node@24 installed as a dependency", "node@22 node@24", "", None, "v22.3.0", "", "",
+         [], ["link", "upgrade", "install"], "kept"),
+        ("node@24 linked and outdated", "node node@24", "node@24", None, "v24.1.0", "", "",
+         ["brew upgrade node@24"], ["link", "uninstall"], "kept"),
+        ("node@24 outdated, and its upgrade drops the link (#81)", "node@24", "node@24", None, "v24.1.0", "", "1",
+         ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"], "kept"),
+        ("Homebrew's node 20 linked", "node", "node", None, "v20.1.0", "v26.15.0", "",
+         ["brew upgrade node", "brew link node"], ["uninstall", "node@24"], "Upgrading and linking Homebrew's"),
+        ("Homebrew's node installed but not linked", "node", "", None, None, "v26.15.0", "",
+         ["brew link node"], ["uninstall", "node@24"], "Upgrading and linking Homebrew's"),
+        ("an nvm v20 first on PATH, Homebrew's node 26 behind it", "node mongosh", "", "v20.1.0", "v26.15.0", "v26.15.0", "",
+         [], ["uninstall", "node@24"], "WARN The Node.js first on PATH is v20.1.0"),
+        ("no Node at all", "", "", None, None, "", "",
          ["brew install node@24", "brew link --overwrite --force node@24"], ["uninstall"], "Installing Node.js LTS"),
-        ("node@24 outdated", "node@24", "", "v24.1.0", "node@24",
-         ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"], "Upgrading Node.js"),
-        ("a non-Homebrew node that meets the floor", "", "", "v24.1.0", "",
-         [], ["uninstall", "install", "link"], "non-Homebrew"),
+        ("a non-Homebrew Node that meets the floor", "", "", "v24.1.0", None, "", "",
+         [], ["link", "upgrade", "install"], "kept"),
     ]
-    for what, has, brew_node, node_v, outdated, must, must_not, says in cases:
+    tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh")
+    for what, has, outdated, first, linked, after, drops, must, must_not, says in cases:
         with tempfile.TemporaryDirectory() as td:
-            bindir = pathlib.Path(td) / "bin"
-            bindir.mkdir()
-            (bindir / "brew").write_text(brew, encoding="utf-8")
-            (bindir / "brew").chmod(0o755)
-            if node_v:
-                (bindir / "node").write_text(f"#!/bin/sh\necho '{node_v}'\n", encoding="utf-8")
-                (bindir / "node").chmod(0o755)
-            log = pathlib.Path(td) / "log"
+            root = pathlib.Path(td)
+            first_dir, linked_dir, bin_dir = root / "first", root / "linked", root / "bin"
+            for d in (first_dir, linked_dir, bin_dir):
+                d.mkdir()
+            # Only the tools these functions use, so a node on the host can't answer for the stub.
+            for tool in tools:
+                found = shutil.which(tool, path="/usr/bin:/bin")
+                if found:
+                    os.symlink(found, bin_dir / tool)
+            (bin_dir / "brew").write_text(brew, encoding="utf-8")
+            (bin_dir / "brew").chmod(0o755)
+            for d, version in ((first_dir, first), (linked_dir, linked)):
+                if version:
+                    (d / "node").write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
+                    (d / "node").chmod(0o755)
+            log, state = root / "log", root / "has"
             log.write_text("", encoding="utf-8")
-            state = pathlib.Path(td) / "has"
             state.write_text(has + "\n", encoding="utf-8")
-            env = (f"export LOG='{log}' HAS='{state}' BREW_NODE='{brew_node}' OUTDATED='{outdated}'\n")
+            env = (f"export LOG='{log}' HAS='{state}' OUTDATED='{outdated}' LINKED='{linked_dir}' "
+                   f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}'\n")
             out, rc = bash(f"{env}{node_min}\n{nf}\n{stubs}{inst}\ninstall_node",
-                           path=f"{bindir}:/usr/bin:/bin")
-            calls = log.read_text(encoding="utf-8")
+                           path=f"{first_dir}:{linked_dir}:{bin_dir}")
+            calls = log.read_text(encoding="utf-8").splitlines()
+            ran = [c for c in calls if not c.startswith(("brew list", "brew outdated"))]
             good = (rc == 0 and says in out and all(c in calls for c in must)
-                    and not any(c in calls for c in must_not))
-            check(good, f"{what}: {says!r}" + ("" if good else f" - rc {rc}, said {out!r}, ran {calls!r}"))
+                    and not any(w in c for c in ran for w in must_not))
+            check(good, f"{what}: {says!r}" + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))
 
     print()
     if failures:
