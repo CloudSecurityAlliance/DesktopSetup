@@ -153,6 +153,27 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
     }
 }
 
+Describe "the installers' summary: the npm row with node but no npm (#232)" {
+    It '<Script> says npm is not found instead of a blank row' -ForEach @(
+        @{ Script = 'windows-ai-tools.ps1' }, @{ Script = 'windows-work-tools.ps1' }
+    ) {
+        # The summary's own `if (Has-Command node) { ... }`, taken from the script through the parser.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PSScriptRoot/../scripts/$Script", [ref]$null, [ref]$errors)
+        $blocks = @($ast.FindAll({
+            $args[0] -is [System.Management.Automation.Language.IfStatementAst] -and
+            $args[0].Clauses[0].Item1.Extent.Text -eq 'Has-Command node' -and
+            $args[0].Extent.Text -match 'npm \.{3}' }, $true))
+        $blocks.Count | Should -Be 1
+        function Has-Command { param([string]$Name) $Name -eq 'node' }
+        function Get-ToolVersion { param([string]$Command, [string[]]$Arguments)
+            if ($Command -eq 'node') { 'v26.0.0' } }
+        $out = (& ([scriptblock]::Create($blocks[0].Extent.Text)) 6>&1 | Out-String)
+        $out | Should -Match 'npm \.+ not found'
+    }
+}
+
 Describe 'windows-work-tools.ps1: Install-NpmPackage' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-work-tools.ps1"

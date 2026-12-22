@@ -101,8 +101,10 @@ TARGETS = [
 
 def extract(source: pathlib.Path, name: str) -> str:
     text = source.read_text(encoding="utf-8")
-    m = (re.search(rf"^{re.escape(name)}\(\) \{{.*?^\}}", text, re.S | re.M)
-         or re.search(rf"^{re.escape(name)}\(\) \{{.*\}}$", text, re.M))
+    # The one-line form first: the multi-line pattern, tried on a one-liner, runs on to the next
+    # line that starts with "}" and so takes the following function too (has_command took csa_npm).
+    m = (re.search(rf"^{re.escape(name)}\(\) \{{[^\n]*\}}$", text, re.M)
+         or re.search(rf"^{re.escape(name)}\(\) \{{.*?^\}}", text, re.S | re.M))
     if not m:
         raise SystemExit(f"could not find {name} in {source.name}")
     return m.group(0)
@@ -261,14 +263,54 @@ def main() -> int:
                        + extract(source, func) + f"\n{func}\necho SURVIVED\n")
             h = tmp / "h.sh"
             h.write_text(harness, encoding="utf-8")
-            # sh, for the stub's shebang; PATH holds no npm.
+            # The stub directory only: /bin is /usr/bin on a merged-/usr host, which can hold a real
+            # npm. The stub's #!/bin/sh is an absolute path, so it needs nothing on PATH.
             p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
-                               env={**base_env(), "PATH": f"{tmp / 'bin'}:/bin", "HOME": str(tmp)})
+                               env={**base_env(), "PATH": str(tmp / "bin"), "HOME": str(tmp)})
             out = p.stdout + p.stderr
             calls = log.read_text(encoding="utf-8") if log.exists() else ""
         check("SURVIVED" in out and p.returncode == 0, f"the run carries on (rc {p.returncode})")
         check(calls == "", f"the Homebrew {tool} is left installed (brew was called with: {calls.strip() or 'nothing'})")
         check(f"WARN: npm not found; skipping {tool}." in out, f"it says it skipped {tool}")
+
+    # ---- the summary's npm row says "not found" instead of being blank (#232) ----
+    # The summary's own `if has_command node; then ... fi` block, taken from each script and run
+    # with a stub node and, in the second run, a stub npm. `head` is linked in for get_version.
+    row = re.compile(r'^  if has_command node; then\n    echo "  Node\.js \.+ [^\n]*\n'
+                     r'    echo "  npm \.+ [^\n]*\n  fi\n', re.M)
+    for script in ("macos-ai-tools.sh", "macos-work-tools.sh"):
+        print(f"\n{script} :: the summary's npm row (#232)")
+        source = ROOT / "scripts" / script
+        blocks = row.findall(source.read_text(encoding="utf-8"))
+        check(len(blocks) == 1, f"one Node.js/npm summary block (found {len(blocks)})")
+        if len(blocks) != 1:
+            continue
+        for with_npm in (False, True):
+            with tempfile.TemporaryDirectory() as td:
+                tmp = pathlib.Path(td)
+                b = tmp / "bin"
+                b.mkdir()
+                (b / "node").write_text("#!/bin/sh\necho v26.0.0\n", encoding="utf-8")
+                if with_npm:
+                    (b / "npm").write_text("#!/bin/sh\necho 11.0.0\n", encoding="utf-8")
+                for f in b.iterdir():
+                    f.chmod(0o755)
+                head = shutil.which("head", path="/usr/bin:/bin")
+                if head:
+                    (b / "head").symlink_to(head)
+                harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                           + extract(source, "has_command") + "\n"
+                           + extract(source, "get_version") + "\n" + blocks[0] + "echo SURVIVED\n")
+                h = tmp / "h.sh"
+                h.write_text(harness, encoding="utf-8")
+                p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                                   env={**base_env(), "PATH": str(b), "HOME": str(tmp)})
+                out = p.stdout + p.stderr
+            if with_npm:
+                check("  npm ............... 11.0.0\n" in out, "with npm, the row shows its version")
+            else:
+                check("  npm ............... not found\n" in out and "SURVIVED" in out,
+                      "with node but no npm, the row says not found")
 
     print()
     if failures:
