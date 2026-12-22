@@ -86,6 +86,7 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
         "macos-update sh": COMMAND,
         "see the warnings above": "Windows leaves the row out when it finds no Python",
         "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
+        "homebrew s line is in": RELOAD, "source that file too": RELOAD, "or open a new terminal": RELOAD,
         **dict.fromkeys(BANNER, RELOAD)},
     ("macos-ai-tools.sh", "summary", WIN): {
         "windows-update ps1": COMMAND,
@@ -94,6 +95,7 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
     ("macos-work-tools.sh", "select_profile", WIN): {"wrangler": VERSIONS},
     ("macos-work-tools.sh", "summary", MAC): {
         "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
+        "homebrew s line is in": RELOAD, "source that file too": RELOAD, "or open a new terminal": RELOAD,
         "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
         "macos-ai-tools sh bash -c s": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},
