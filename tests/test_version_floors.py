@@ -159,6 +159,139 @@ def main() -> int:
             check((rc == 0) == expected,
                   f"node {version or '(no output)'!r} -> {'accepted' if expected else 'rejected'}")
 
+    # ---- install_node judges the Node first on PATH (#228) ----
+    print("\ninstall_node")
+    parts = {name: extract(AI, name) for name in ("node_action", "node_plan_text", "install_node")}
+    for name, text in parts.items():
+        check(text == extract(WORK, name), f"{name} is identical in both scripts")
+    code = "\n".join(l for l in parts["install_node"].splitlines() if not l.lstrip().startswith("#"))
+    check(not re.search(r"\bbrew\s+(?:uninstall|remove|rm)\b", code), "install_node never uninstalls a formula")
+    for script, plan_fn in ((AI, "preflight"), (WORK, "preflight")):
+        rows = [l for l in extract(script, plan_fn).splitlines() if "Node.js" in l and not l.lstrip().startswith("#")]
+        check(len(rows) == 1 and re.search(r"(?<!\\)\$\(node_plan_text\)", rows[0]) is not None,
+              f"{script.name}'s plan prints node_plan_text")
+    stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
+             "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
+             "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
+    # A brew that records every call and changes the node and npm in $PREFIX/bin the way the real
+    # one would: a link is a symlink into $PREFIX/Cellar. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
+    # NAME is in $OUTDATED, as Homebrew does. Linking or upgrading the unversioned node gives
+    # $BREW_NODE_AFTER; linking or upgrading node@24 gives v24.9.0, and its upgrade drops the link
+    # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too.
+    brew = """#!/bin/sh
+echo "brew $*" >> "$LOG"
+put() { mkdir -p "$PREFIX/Cellar/n/$1/bin"; for t in node npm; do printf '#!/bin/sh\\necho %s\\n' "$1" > "$PREFIX/Cellar/n/$1/bin/$t"; chmod 755 "$PREFIX/Cellar/n/$1/bin/$t"; ln -sf "../Cellar/n/$1/bin/$t" "$PREFIX/bin/$t"; done; }
+has() { case " $(tr '\\n' ' ' < "$HAS") " in *" $1 "*) return 0;; *) return 1;; esac; }
+case "$*" in
+  "--prefix") echo "$PREFIX";;
+  "list --formula "*) case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
+  "outdated "*) case " $OUTDATED " in *" $2 "*) echo "$2"; exit 1;; esac;;
+  "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
+  "link node") put "$BREW_NODE_AFTER";;
+  "upgrade node") [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";;   # an upgrade refreshes a link, never makes one
+  "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; has node@24 && put v24.9.0;;   # a link needs the keg
+  "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;;
+esac
+exit 0
+"""
+    cases = [
+        # (what, installed, outdated, first on PATH (not Homebrew's), Homebrew's linked node,
+        #  unversioned node after an upgrade, upgrade drops link, npm beside the first one,
+        #  plan says, exact calls that must run, words no changing call may hold, run says, node after)
+        ("Homebrew's node 26 linked, mongosh depends on it", "node mongosh", "", None, "v26.15.0", "", "", True,
+         "kept", [], ["uninstall", "link", "upgrade", "install"], "kept", "v26.15.0"),
+        ("node 26 linked, node@24 installed too", "node node@24", "", None, "v26.15.0", "", "", True,
+         "kept", [], ["link", "upgrade", "install"], "kept", "v26.15.0"),
+        ("node@22 linked, node@24 installed as a dependency", "node@22 node@24", "", None, "v22.3.0", "", "", True,
+         "kept", [], ["link", "upgrade", "install"], "kept", "v22.3.0"),
+        ("node@24 linked and outdated", "node@24", "node@24", None, "v24.1.0", "", "", True,
+         "kept; Homebrew's node@24 upgraded if outdated", ["brew upgrade node@24"], ["link", "uninstall"], "kept", "v24.9.0"),
+        ("node@24 outdated, and its upgrade drops the link (#81)", "node@24", "node@24", None, "v24.1.0", "", "1", True,
+         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"], "kept", "v24.9.0"),
+        ("node@24's upgrade drops the link and relinking fails", "node@24", "node@24", None, "v24.1.0", "", "nolink", True,
+         "kept", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall"],
+         "WARN The Node.js first on PATH is", "none"),
+        ("Homebrew's node 20 linked", "node", "node", None, "v20.1.0", "v26.15.0", "", True,
+         "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
+         "Upgrading and linking Homebrew's", "v26.15.0"),
+        ("Homebrew's node installed but not linked", "node", "", None, None, "v26.15.0", "", True,
+         "upgrade and link Homebrew's node", ["brew link node"], ["uninstall", "node@24"],
+         "Upgrading and linking Homebrew's", "v26.15.0"),
+        ("Homebrew's node 20 whose upgrade leaves it below the floor", "node", "", None, "v20.1.0", "v20.1.0", "", True,
+         "upgrade and link Homebrew's node", ["brew upgrade node"], ["uninstall", "node@24"],
+         "WARN The Node.js first on PATH is v20.1.0", "v20.1.0"),
+        ("only node@24 installed, not linked", "node@24", "", None, None, "", "", True,
+         "upgrade and link node@24", ["brew upgrade node@24", "brew link --overwrite --force node@24"], ["uninstall", "install"],
+         "Upgrading and linking Node.js (node@24)", "v24.9.0"),
+        ("an nvm v20 first on PATH, Homebrew's node 26 behind it", "node mongosh", "node", "v20.1.0", "v26.15.0", "v27.0.0", "", True,
+         "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
+        ("an nvm v20 first on PATH, node@22 linked behind it", "node@22 node@24", "", "v20.1.0", "v22.3.0", "", "", True,
+         "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
+        ("a non-Homebrew Node 22 with no npm", "node@24", "", "v22.3.0", None, "", "", False,
+         "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "has no npm", "v22.3.0"),
+        ("an Intel Mac's .pkg Node 20 in /usr/local/bin, Homebrew's prefix", "", "", None, "pkg:v20.1.0", "", "", True,
+         "not Homebrew's: left alone", [], ["upgrade", "link", "install", "uninstall"], "WARN The Node.js first on PATH, v20.1.0", "v20.1.0"),
+        ("no Node at all", "", "", None, None, "", "", True,
+         "install node@24 (LTS) via Homebrew and link it", ["brew install node@24", "brew link --overwrite --force node@24"], ["uninstall"],
+         "Installing Node.js LTS", "v24.9.0"),
+        ("a non-Homebrew Node that meets the floor", "", "", "v24.1.0", None, "", "", True,
+         "kept", [], ["link", "upgrade", "install"], "kept", "v24.1.0"),
+    ]
+    tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
+    body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())
+    for what, has, outdated, first, linked, after, drops, npm, plan, must, must_not, says, final in cases:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            first_dir, prefix, bin_dir = root / "first", root / "prefix", root / "bin"
+            for d in (first_dir, prefix / "bin", bin_dir):
+                d.mkdir(parents=True)
+            # Only the tools these functions use, so a node on the host can't answer for the stub.
+            for tool in tools:
+                found = shutil.which(tool, path="/usr/bin:/bin")
+                if found:
+                    os.symlink(found, bin_dir / tool)
+            (bin_dir / "brew").write_text(brew, encoding="utf-8")
+            (bin_dir / "brew").chmod(0o755)
+            for d, version, with_npm in ((first_dir, first, npm), (prefix / "bin", linked, True)):
+                if not version:
+                    continue
+                plain = d == first_dir or version.startswith("pkg:")
+                version = version.removeprefix("pkg:")
+                # Homebrew links into its Cellar; anything else is a plain file.
+                where = d if plain else prefix / "Cellar" / "n" / version / "bin"
+                where.mkdir(parents=True, exist_ok=True)
+                for tool in ("node", "npm") if with_npm else ("node",):
+                    (where / tool).write_text(f"#!/bin/sh\necho {version}\n", encoding="utf-8")
+                    (where / tool).chmod(0o755)
+                    if not plain:
+                        os.symlink(f"../Cellar/n/{version}/bin/{tool}", d / tool)
+            log, state = root / "log", root / "has"
+            log.write_text("", encoding="utf-8")
+            state.write_text(has + "\n", encoding="utf-8")
+            env = (f"export LOG='{log}' HAS='{state}' OUTDATED='{outdated}' PREFIX='{prefix}' "
+                   f"BREW_NODE_AFTER='{after}' UPGRADE_DROPS_LINK='{drops}'\n")
+            # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
+            out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\necho RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
+                           "echo \"AFTER $(node --version 2>/dev/null || echo none)\"",
+                           path=f"{first_dir}:{prefix / 'bin'}:{bin_dir}")
+            logged = log.read_text(encoding="utf-8").splitlines()
+            mark = logged.index("brew RUN") if "brew RUN" in logged else len(logged)
+            reads = ("brew list", "brew outdated", "brew --prefix")
+            plan_changed = [c for c in logged[:mark] if not c.startswith(reads)]
+            calls = logged[mark + 1:]
+            ran = [c for c in calls if not c.startswith(reads)]
+            planned = next((l for l in out.splitlines() if l.startswith("PLAN ")), "")
+            run_said = out.split("\nRUN\n", 1)[1] if "\nRUN\n" in out else ""
+            at = 0                              # the calls that must run, in this order
+            for c in calls:
+                if at < len(must) and c == must[at]:
+                    at += 1
+            good = (rc == 0 and not plan_changed and plan in planned and says in run_said and f"AFTER {final}" in out
+                    and at == len(must)
+                    and not any(w in c for c in ran for w in must_not))
+            check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
+                  + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))
+
     print()
     if failures:
         print(f"FAILED: {len(failures)} check(s)")
