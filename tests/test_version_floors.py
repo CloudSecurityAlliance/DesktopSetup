@@ -161,7 +161,7 @@ def main() -> int:
 
     # ---- install_node judges the Node first on PATH (#228) ----
     print("\ninstall_node")
-    parts = {name: extract(AI, name) for name in ("node_action", "node_plan_text", "npm_will_be_missing",
+    parts = {name: extract(AI, name) for name in ("node_action", "node_plan_text", "npm_forecast",
                                                   "install_node")}
     for name, text in parts.items():
         check(text == extract(WORK, name), f"{name} is identical in both scripts")
@@ -173,17 +173,23 @@ def main() -> int:
                 if re.search(r'"(?:  )?Node\.js[ ."]', l) and not l.lstrip().startswith("#")]
         check(len(rows) == 1 and re.search(r"(?<!\\)\$\(node_plan_text\)", rows[0]) is not None,
               f"{script.name}'s plan prints node_plan_text")
-    # #235: each npm tool's plan row asks npm_will_be_missing first, before migrate, update or install.
+    # #235: the plan asks npm_forecast once, and each npm tool's row answers "missing" and "unsure"
+    # first, before migrate, update or install.
     for script, plan_fn, rows in ((AI, "preflight", 2), (WORK, "preflight", 1)):
         text = extract(script, plan_fn)
-        asks = re.findall(r"^\s*if npm_will_be_missing; then\n\s*(?:echo|plan_line) [^\n]*skip: npm not found", text, re.M)
-        check(len(asks) == rows, f"{script.name}'s plan says each of its {rows} npm tool(s) will be skipped "
-                                 f"when npm will be missing (found {len(asks)})")
+        asked = re.findall(r'^\s*forecast="\$\(npm_forecast\)"$', text, re.M)
+        check(len(asked) == 1, f"{script.name}'s plan asks npm_forecast once (found {len(asked)})")
+        for answer, words in (("missing", "skip: npm not found"), ("unsure", "npm not found: install via npm if")):
+            rows_found = re.findall(r'^\s*(?:el)?if \[\[ "\$forecast" == ' + answer
+                                    + r' \]\]; then\n\s*(?:echo|plan_line) [^\n]*' + re.escape(words), text, re.M)
+            check(len(rows_found) == rows, f"{script.name}'s plan answers {answer!r} for each of its {rows} npm "
+                                           f"tool(s) (found {len(rows_found)})")
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")
     # A brew that records every call and changes the node and npm in $PREFIX/bin the way the real
-    # one would: a link is a symlink into $PREFIX/Cellar. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
+    # one would: a link is a symlink into $PREFIX/Cellar. `upgrade node` does nothing unless node is
+    # outdated, and `link node` leaves an already-linked keg as it is, missing npm link and all. $HAS lists installed formulae; `brew outdated NAME` prints NAME and exits 1 when
     # NAME is in $OUTDATED, as Homebrew does. Linking or upgrading the unversioned node gives
     # $BREW_NODE_AFTER; linking or upgrading node@24 gives v24.9.0, and its upgrade drops the link
     # when $UPGRADE_DROPS_LINK is set; set to "nolink", relinking fails too.
@@ -196,8 +202,8 @@ case "$*" in
   "list --formula "*) case " $(tr '\\n' ' ' < "$HAS") " in *" $3 "*) exit 0;; *) exit 1;; esac;;
   "outdated "*) case " $OUTDATED " in *" $2 "*) echo "$2"; exit 1;; esac;;
   "install node@24") echo node@24 >> "$HAS"; exit 1;;   # exits 1 even when it succeeds, as measured
-  "link node") put "$BREW_NODE_AFTER";;
-  "upgrade node") [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";;   # an upgrade refreshes a link, never makes one
+  "link node") [ -L "$PREFIX/bin/node" ] || put "$BREW_NODE_AFTER";;   # an already-linked keg is left as it is
+  "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
   "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; has node@24 && put v24.9.0;;   # a link needs the keg
   "upgrade node@24") if [ -n "$UPGRADE_DROPS_LINK" ]; then rm -f "$PREFIX/bin/node" "$PREFIX/bin/npm"; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;;
 esac
@@ -245,6 +251,14 @@ exit 0
          "Installing Node.js LTS", "v24.9.0"),
         ("a non-Homebrew Node that meets the floor", "", "", "v24.1.0", None, "", "", True,
          "kept", [], ["link", "upgrade", "install"], "kept", "v24.1.0"),
+        # #235: Homebrew's node, linked and first on PATH, with its npm link gone. Whether npm comes
+        # back depends on whether an upgrade is available, which the plan can't know.
+        ("Homebrew's node 26 linked without its npm, and current", "node", "", None, "nonpm:v26.15.0", "v26.15.0", "", True,
+         "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
+         "Upgrading and linking Homebrew's", "v26.15.0"),
+        ("Homebrew's node 26 linked without its npm, and outdated", "node", "node", None, "nonpm:v26.15.0", "v26.16.0", "", True,
+         "upgrade and link Homebrew's node", ["brew upgrade node", "brew link node"], ["uninstall", "node@24"],
+         "Upgrading and linking Homebrew's", "v26.16.0"),
     ]
     tools = ("sed", "awk", "cat", "tr", "grep", "rm", "chmod", "printf", "sh", "mkdir", "ln", "readlink")
     body = f"{node_min}\n{nf}\n{stubs}" + "\n".join(parts.values())
@@ -262,7 +276,9 @@ exit 0
                     os.symlink(found, bin_dir / tool)
             (bin_dir / "brew").write_text(brew, encoding="utf-8")
             (bin_dir / "brew").chmod(0o755)
-            for d, version, with_npm in ((first_dir, first, npm), (prefix / "bin", linked, True)):
+            linked_npm = not (linked or "").startswith("nonpm:")
+            for d, version, with_npm in ((first_dir, first, npm),
+                                         (prefix / "bin", (linked or "").removeprefix("nonpm:") or None, linked_npm)):
                 if not version:
                     continue
                 plain = d == first_dir or version.startswith("pkg:")
@@ -283,7 +299,7 @@ exit 0
             # The plan, then a mark in the log and the output, then the run: the plan must change nothing.
             # NPMPLAN is the plan's forecast (#235), NPMAFTER what install_node left.
             out, rc = bash(f"{env}{body}\necho \"PLAN $(node_plan_text)\"\n"
-                           "echo \"NPMPLAN $(npm_will_be_missing && echo missing || echo there)\"\n"
+                           "echo \"NPMPLAN $(npm_forecast)\"\n"
                            "echo RUN; echo \"brew RUN\" >> \"$LOG\"\ninstall_node\n"
                            "echo \"AFTER $(node --version 2>/dev/null || echo none)\"\n"
                            "echo \"NPMAFTER $(command -v npm >/dev/null 2>&1 && echo there || echo missing)\"",
@@ -305,17 +321,19 @@ exit 0
                     and not any(w in c for c in ran for w in must_not))
             check(good, f"{what}: plans {plan!r}, says {says!r}, leaves {final}"
                   + ("" if good else f" - rc {rc}, said {out!r}, ran {ran!r}"))
-            # The plan's npm forecast matches what the run leaves. Not when a link fails: no plan
-            # can foresee that, and the run warns about it.
+            # The plan's npm forecast matches what the run leaves; "unsure" may meet either. Not when a
+            # link fails: no plan can foresee that, and the run warns about it.
             forecast = next((l[8:] for l in out.splitlines() if l.startswith("NPMPLAN ")), "?")
             result = next((l[9:] for l in out.splitlines() if l.startswith("NPMAFTER ")), "?")
             if final != "none":
-                check(forecast == result, f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
+                check(forecast == result or (forecast == "unsure" and result in ("there", "missing")),
+                      f"{what}: the plan forecasts npm {forecast}, and the run leaves it {result}")
                 forecasts.append(forecast)
 
-    # Not vacuous: at least one state forecasts a missing npm, and the rest forecast it there.
-    check("missing" in forecasts and "there" in forecasts,
-          f"the forecasts cover both answers ({forecasts.count('missing')} missing, {forecasts.count('there')} there)")
+    # Not vacuous: every answer is forecast by some state.
+    check(all(a in forecasts for a in ("there", "missing", "unsure")),
+          "the forecasts cover all three answers ("
+          + ", ".join(f"{forecasts.count(a)} {a}" for a in ("there", "missing", "unsure")) + ")")
 
     print()
     if failures:

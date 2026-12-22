@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:26Z"
+SCRIPT_VERSION="2026-12-22T03:35Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -498,7 +498,10 @@ preflight() {
     echo ""
     echo "  ── Developer ──"
 
+    # Asked once for every npm tool: it can call Homebrew when npm is missing.
     local kind package probe
+    local forecast
+    forecast="$(npm_forecast)"
     for entry in "${CSA_DEV_TOOLS[@]}"; do
       IFS=: read -r label kind package probe <<< "$entry"
       case "$kind" in
@@ -515,8 +518,10 @@ preflight() {
             plan_line "$label" "install via Homebrew"
           fi ;;
         npm)
-          if npm_will_be_missing; then
+          if [[ "$forecast" == missing ]]; then
             plan_line "$label" "skip: npm not found (install Node.js with npm, then run this script again)"
+          elif [[ "$forecast" == unsure ]]; then
+            plan_line "$label" "npm not found: install via npm if updating Node.js restores it, otherwise skip"
           elif has_command "$probe"; then
             plan_line "$label" "installed ($(get_version "$probe" --version)); update to latest via npm"
           else
@@ -705,12 +710,19 @@ node_plan_text() {
   esac
 }
 
-# The plan's answer to "will npm be there when the npm tools install?" (#235). install_node leaves
-# a Node that isn't Homebrew's as it is, npm or not, and the npm tools then skip (#232). Every
-# other answer keeps a Node that has npm or installs Homebrew's, which brings npm. npm is looked
-# for first, so node_action's Homebrew calls are made only when it is missing.
-npm_will_be_missing() {
-  ! has_command npm && [[ "$(node_action)" == foreign ]]
+# The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
+# unsure. install_node leaves a Node that isn't Homebrew's as it is, npm or not, and the npm tools
+# then skip (#232): missing. A Homebrew node first on PATH without its npm is upgraded and linked,
+# which restores npm only when an upgrade is available, and the plan can't know that: unsure.
+# Installing or linking a Homebrew Node brings npm: there. npm is looked for first, so
+# node_action's Homebrew calls are made only when it is missing.
+npm_forecast() {
+  if has_command npm; then echo there; return 0; fi
+  case "$(node_action)" in
+    foreign) echo missing ;;
+    brew) if has_command node; then echo unsure; else echo there; fi ;;
+    *) echo there ;;
+  esac
 }
 
 install_node() {

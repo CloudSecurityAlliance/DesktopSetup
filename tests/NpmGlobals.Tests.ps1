@@ -176,15 +176,15 @@ Describe "the installers' summary: the npm row with node but no npm (#232)" {
     }
 }
 
-Describe "Test-NpmWillBeMissing: the plan's forecast of a missing npm (#235)" {
+Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
     BeforeAll {
         $ai   = "$PSScriptRoot/../scripts/windows-ai-tools.ps1"
         $work = "$PSScriptRoot/../scripts/windows-work-tools.ps1"
-        $script:fromAi = Get-FunctionClosure -Path $ai -Roots @('Test-NpmWillBeMissing')
-        $script:fromWork = Get-FunctionClosure -Path $work -Roots @('Test-NpmWillBeMissing')
+        $script:fromAi = Get-FunctionClosure -Path $ai -Roots @('Get-NpmForecast')
+        $script:fromWork = Get-FunctionClosure -Path $work -Roots @('Get-NpmForecast')
         # Test-NodeFloor by name too, so a version that stops calling it fails the assertions, not
         # the Mock that can't find it.
-        foreach ($text in (Get-FunctionClosure -Path $ai -Roots @('Test-NpmWillBeMissing', 'Test-NodeFloor'))) {
+        foreach ($text in (Get-FunctionClosure -Path $ai -Roots @('Get-NpmForecast', 'Test-NodeFloor'))) {
             . ([scriptblock]::Create($text))
         }
     }
@@ -193,42 +193,45 @@ Describe "Test-NpmWillBeMissing: the plan's forecast of a missing npm (#235)" {
         ($script:fromAi -join "`n") | Should -Be ($script:fromWork -join "`n")
     }
 
-    It 'is false when npm is there, without asking winget' {
+    It "is 'there' when npm is there, without asking winget" {
         Mock Has-Command { $true } -ParameterFilter { $Name -eq 'npm' }
         Mock Invoke-NativeOutput { 'unexpected' }
-        Test-NpmWillBeMissing | Should -BeFalse
+        Get-NpmForecast | Should -Be 'there'
         Should -Invoke Invoke-NativeOutput -Times 0 -Exactly
     }
 
-    It 'is false when Node is missing or too old: winget LTS is installed, with npm' {
+    It "is 'there' when Node is missing or too old: winget's LTS is installed, with npm" {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
         Mock Test-NodeFloor { $false }
         Mock Invoke-NativeOutput { 'unexpected' }
-        Test-NpmWillBeMissing | Should -BeFalse
+        Get-NpmForecast | Should -Be 'there'
         Should -Invoke Invoke-NativeOutput -Times 0 -Exactly
     }
 
-    It "is false when the Node is winget's: it is upgraded, with npm" {
+    It "is 'unsure' when winget's Node has no npm: an upgrade may or may not restore it" {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
         Mock Test-NodeFloor { $true }
         Mock Invoke-NativeOutput { 'Node.js LTS  OpenJS.NodeJS.LTS  24.1.0  winget' }
-        Test-NpmWillBeMissing | Should -BeFalse
+        Get-NpmForecast | Should -Be 'unsure'
     }
 
-    It "is true when a Node that meets the floor isn't winget's and has no npm: it is kept as it is" {
+    It "is 'missing' when a Node that meets the floor isn't winget's and has no npm: it is kept as it is" {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
         Mock Test-NodeFloor { $true }
         Mock Invoke-NativeOutput { 'No installed package found matching input criteria.' }
-        Test-NpmWillBeMissing | Should -BeTrue
+        Get-NpmForecast | Should -Be 'missing'
     }
 
-    It '<Script>: each npm tool asks it first and says it will be skipped' -ForEach @(
+    It '<Script>: asks it once, and each npm tool answers missing and unsure first' -ForEach @(
         @{ Script = 'windows-ai-tools.ps1'; Rows = 2 }, @{ Script = 'windows-work-tools.ps1'; Rows = 1 }
     ) {
         $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
-        $asks = [regex]::Matches($text,
-            '(?m)^\s*(?:if|\} elseif) \((?:Test-NpmWillBeMissing|\$npmMissing)\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found')
-        $asks.Count | Should -Be $Rows
+        [regex]::Matches($text, '(?m)^\s*\$npmForecast = Get-NpmForecast\r?$').Count | Should -Be 1
+        foreach ($pair in @(@('missing', 'skip: npm not found'), @('unsure', 'npm not found: install via npm if'))) {
+            $head = '(?m)^\s*(?:if|\} elseif) \(\$npmForecast -eq ''' + $pair[0] + '''\) \{\r?\n\s*Write-Host "[^"\r\n]*'
+            $found = [regex]::Matches($text, $head + [regex]::Escape($pair[1]))
+            $found.Count | Should -Be $Rows -Because "$Script answers '$($pair[0])' for each npm tool"
+        }
     }
 }
 

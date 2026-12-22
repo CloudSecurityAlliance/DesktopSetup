@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T03:26Z"
+SCRIPT_VERSION="2026-12-22T03:35Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -968,9 +968,15 @@ preflight() {
     echo "  Claude Code ....... install (native installer, auto-updates)"
   fi
 
+  # Asked once for both rows: it can call Homebrew when npm is missing.
+  local forecast
+  forecast="$(npm_forecast)"
+
   # Codex
-  if npm_will_be_missing; then
+  if [[ "$forecast" == missing ]]; then
     echo "  Codex CLI ......... skip: npm not found (install Node.js with npm, then run this script again)"
+  elif [[ "$forecast" == unsure ]]; then
+    echo "  Codex CLI ......... npm not found: install via npm if updating Node.js restores it, otherwise skip"
   elif [[ -n "$codex_needs_migration" ]]; then
     echo "  Codex CLI ......... migrate from Homebrew → npm (settings preserved)"
   elif has_command codex; then
@@ -980,8 +986,10 @@ preflight() {
   fi
 
   # Gemini
-  if npm_will_be_missing; then
+  if [[ "$forecast" == missing ]]; then
     echo "  Gemini CLI ........ skip: npm not found (install Node.js with npm, then run this script again)"
+  elif [[ "$forecast" == unsure ]]; then
+    echo "  Gemini CLI ........ npm not found: install via npm if updating Node.js restores it, otherwise skip"
   elif [[ -n "$gemini_needs_migration" ]]; then
     echo "  Gemini CLI ........ migrate from Homebrew → npm (settings preserved)"
   elif has_command gemini; then
@@ -1246,12 +1254,19 @@ node_plan_text() {
   esac
 }
 
-# The plan's answer to "will npm be there when the npm tools install?" (#235). install_node leaves
-# a Node that isn't Homebrew's as it is, npm or not, and the npm tools then skip (#232). Every
-# other answer keeps a Node that has npm or installs Homebrew's, which brings npm. npm is looked
-# for first, so node_action's Homebrew calls are made only when it is missing.
-npm_will_be_missing() {
-  ! has_command npm && [[ "$(node_action)" == foreign ]]
+# The plan's answer to "will npm be there when the npm tools install?" (#235): there, missing or
+# unsure. install_node leaves a Node that isn't Homebrew's as it is, npm or not, and the npm tools
+# then skip (#232): missing. A Homebrew node first on PATH without its npm is upgraded and linked,
+# which restores npm only when an upgrade is available, and the plan can't know that: unsure.
+# Installing or linking a Homebrew Node brings npm: there. npm is looked for first, so
+# node_action's Homebrew calls are made only when it is missing.
+npm_forecast() {
+  if has_command npm; then echo there; return 0; fi
+  case "$(node_action)" in
+    foreign) echo missing ;;
+    brew) if has_command node; then echo unsure; else echo there; fi ;;
+    *) echo there ;;
+  esac
 }
 
 install_node() {
