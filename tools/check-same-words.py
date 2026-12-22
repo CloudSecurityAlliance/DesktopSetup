@@ -59,8 +59,6 @@ DIFFERENT = {
     "install_gemini_desktop": "macOS needs Apple silicon, and has another app called Gemini to avoid",
     "install_copilot_desktop": "macOS moves the Homebrew copy to Microsoft's own; Windows uses the Store",
     "install_claude": "macOS moves old Homebrew and npm installs to the native one",
-    "setup_claude_env": "macOS writes shell files; Windows sets a user variable",
-    "snapshot": "macOS records far more: Homebrew, casks, npm and pip",
     "update_brew": PACKAGES,
     "update_npm": "macOS also repairs an npm that Homebrew doesn't own",
     "update_pip": "macOS leaves the pinned packages to the Default venv step",
@@ -155,10 +153,15 @@ class Unreadable(Exception):
     """A step this check can't read, so it can't say the two agree."""
 
 
+def head(text: str, step: str, side: str) -> re.Match[str] | None:
+    pattern = (rf"^{re.escape(step)}\(\)\s*\{{(.*)$" if side == MAC else rf"^function {re.escape(step)}\s*\{{(.*)$")
+    return re.search(pattern, text, re.M | (0 if side == MAC else re.I))
+
+
 def body(text: str, step: str, side: str) -> list[str] | None:
-    """The step's lines, comments left out: [] when it isn't defined, None when it can't be read."""
-    head = (rf"^{re.escape(step)}\(\)\s*\{{(.*)$" if side == MAC else rf"^function {re.escape(step)}\s*\{{(.*)$")
-    m = re.search(head, text, re.M | (0 if side == MAC else re.I))
+    """The step's lines, comments left out: [] when it isn't defined or holds nothing, None when it
+    can't be read."""
+    m = head(text, step, side)
     if not m:
         return []
     if m.group(1).strip():                              # all on one line: name() { ...; }
@@ -190,11 +193,39 @@ def joined(lines: list[str], side: str) -> list[str]:
     return out + [held] if held else out
 
 
+# A comment after the code, found outside quoted strings.
+COMMENT = re.compile(r'("(?:[^"\\`]|\\.|`.)*"|\'[^\']*\')|(?:^|\s)#.*$')
+# Output sent to a file: > or >> to anything but another stream or the terminal; PowerShell's own cmdlets.
+TO_FILE = {
+    MAC: re.compile(r"(?<![\d&>])>{1,2}\s*(?!&)(?!/dev/(?:stderr|stdout|tty)\b)\S"),
+    WIN: re.compile(r"(?<![\d&>])>{1,2}\s*(?!&)\S|\|\s*(?:Out-File|Add-Content|Set-Content)\b", re.I),
+}
+
+
+def to_files(lines: list[str], side: str) -> set[int]:
+    """The lines of a { ... } group whose output goes to a file, by index."""
+    hidden, opened = set(), []
+    for i, line in enumerate(lines):
+        code = COMMENT.sub(lambda m: m.group(1) or "", line).strip()
+        if code.endswith("{"):
+            opened.append(i)
+        elif code.startswith("}") and opened:
+            start = opened.pop()
+            if TO_FILE[side].search(STRING.sub('""', code[1:])):
+                hidden.update(range(start, i + 1))
+    return hidden
+
+
 def phrases(lines: list[str], side: str) -> list[str]:
     out: dict[str, None] = {}
-    for line in joined(lines, side):
+    lines = joined(lines, side)
+    to_file = to_files(lines, side)
+    for i, line in enumerate(lines):
         if HIDDEN[side].search(line):
             raise Unreadable(line.strip())
+        line = COMMENT.sub(lambda m: m.group(1) or "", line)
+        if i in to_file or TO_FILE[side].search(STRING.sub('""', line)):
+            continue                            # written to a file, not to the user
         line = without_calls(line)              # a print inside $( ... ) is not this step's
         said = PRINTS[side].search(line)
         if not said:
@@ -224,7 +255,7 @@ def check(files: dict[str, str], one_sided, different) -> list[str]:
         mac, win = files[mac_name], files[win_name]
         for step in PARITY.steps(mac, bash=True) or []:
             other = PARITY.EQUIV.get(step)
-            if other is None or body(win, other, WIN) == []:
+            if other is None or not head(win, other, WIN):
                 continue                                    # check-parity.py's to report
             seen.add(step)
             try:
@@ -308,8 +339,26 @@ def self_test() -> int:
          [(ai, '    info "Updating Gemini CLI"\n', '    [[ "$state" == "pending" ]] && info "Updating Gemini CLI"\n')])
     case("a step made one line on one side is still read", 'says "install failed"',
          [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed" }\nfunction Install-Gemini-Old {\n')])
-    case("a step whose end can't be found is reported", "can't read what install_gemini",
+    case("a one-line step whose end can't be found is reported", "can't read what install_gemini",
          [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed"\nfunction Install-Gemini-Old {\n')])
+    gemini = real[win_ai].index("\nfunction Install-Gemini {\n")
+    gemini_body = real[win_ai][gemini:real[win_ai].index("\n}\n", gemini) + 3]
+    case("a step whose end can't be found is reported", "can't read what install_gemini",
+         [(win_ai, real[win_ai][gemini:], '\nfunction Install-Gemini {\n    Write-Warn "Install failed"\n')])
+    case("a step that prints nothing on one side is compared", "install_gemini says",
+         [(win_ai, gemini_body, "\nfunction Install-Gemini {\n}\n")])
+    case("a comment after a print call is not printed", None,
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI" # "probe pending"\n')])
+    case("a print redirected to a file is not said", None,
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >> "$HOME/.zshrc"\n')])
+    case("a print to stderr is said", 'says "probe pending"',
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >&2\n')])
+    case("a print to /dev/stderr is said", 'says "probe pending"',
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
+    case("a group written to a file is not said", None,
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } > "$f"\n')])
+    case("a group written to the terminal is said", 'says "probe pending"',
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } >&2\n')])
     case("a heredoc in a shared step is reported", "can't read what install_gemini",
          [(ai, "\ninstall_gemini() {\n", "\ninstall_gemini() {\n  cat <<EOF\nInstallation requires a restart\nEOF\n")])
     case("a here-string in a shared step is reported", "can't read what install_gemini",

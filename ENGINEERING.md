@@ -651,7 +651,11 @@ Worth knowing individually:
   `ONE_SIDED`, a step that does different things in `DIFFERENT`, each with a reason, and an entry that
   no longer matches a difference is reported. A new shared step is compared from the start. When it
   fails, change the wording so both agree; declaring a difference is for when they really do different
-  things. It doesn't see a phrase a step gets from another function, or the condition it is printed under.
+  things. Text a step writes to a file (`>`, `>>`, a `{ … } > file` group, `Out-File`, `Add-Content`,
+  `Set-Content`) and a trailing comment are not read; output to another stream or `/dev/stderr` is. A
+  step that prints nothing on one side is compared like any other. It doesn't see a phrase a step gets
+  from another function, or the condition it is printed under. It reads text where it is written, not
+  where it is used: a prompt kept in `$question` counts as said even if `Read-Host` stops passing it.
 - **`check-app-lists.py`** — the third kind of duplication: repeated *data* within one
   script. Each work-tools script declares its app sets once: on macOS `CSA_CORE_APPS`
   (`label:cask:app-bundle`) and `CSA_DEV_TOOLS` (`label:kind:package:probe`, kind
