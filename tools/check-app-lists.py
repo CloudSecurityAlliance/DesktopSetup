@@ -176,7 +176,7 @@ REQUIRED = [
     (WIN, "Install-Core", "the core install", "$CoreApps", _loop(WIN, "CoreApps")),
     (WIN, "Install-Dev", "the developer install", "$DevWingetApps", _loop(WIN, "DevWingetApps")),
     (WIN, "Show-Summary", "the installed-apps lines", "$CoreApps", _loop(WIN, "CoreApps")),
-    (WIN, "Show-Summary", "the next steps", "$CoreApps", r"Sign in to \$\(\(\$CoreApps\s*\|"),
+    (WIN, "Show-Summary", "the next steps", "$CoreApps", r"Sign in to \$\(Join-Labels \$CoreApps\b"),
 ]
 
 # The calls that install an app, and may not take a literal first argument anywhere in the script.
@@ -204,6 +204,8 @@ ALLOWED = [
      "that instruction's condition: it is printed only when the AWS CLI it names is there to run, "
      "as Windows' Show-Summary does (#229)"),
     (WIN, "Show-Summary", 'Test-WingetInstalled "Microsoft.VisualStudioCode"',
+     "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
+    (WIN, "Show-Summary", 'Write-Host "  VS Code ........... installed"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
     (WIN, "Show-Summary", 'Write-Host "  AWS CLI ........... $awsVer"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
@@ -530,7 +532,7 @@ def self_test(verbose: bool) -> bool:
               '    "Slack:slack:Slack"\n  )\n'),
          ["'Slack', 'slack'"])
     case("the Windows next steps written as prose again are reported", WIN,
-         swap(win, "Sign in to $(($CoreApps | ForEach-Object { $_.Label }) -join ', ')",
+         swap(win, "Sign in to $(Join-Labels $CoreApps ', and ')",
               "Sign in to 1Password, Slack, Zoom, and Chrome"),
          ["'1Password', 'Slack', 'Zoom'", "Show-Summary does not build the next steps"])
     case("an Install-WingetPackage line restated in Install-Core is reported", WIN,
