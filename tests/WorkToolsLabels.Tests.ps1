@@ -6,11 +6,16 @@
 # (Windows writes "-" for macOS's "—": check-same-words.py records why.)
 #
 # Join-Labels, Select-Profile, Show-Summary and the two app lists are taken from the shipping
-# script, and the menu and the summary are rendered with what they print captured, so a line
-# that is never shown fails here whatever the source says. Everything they call is replaced;
-# a new helper either function starts calling fails here as "not recognized", not silently.
+# script's syntax tree. The menu and the summary are rendered, and what they print is read
+# from the information stream Write-Host writes to (6), not from a mock of Write-Host, so a
+# line that is never shown - not printed, printed only sometimes, or printed and suppressed -
+# fails here whatever the source says. What they call is replaced; a new helper either
+# function starts calling fails here as "not recognized", not silently.
 
 BeforeAll {
+    # First, so that AfterAll restores it even when the setup below throws.
+    $script:SavedNonInteractive = $env:NONINTERACTIVE
+
     $script:Path = (Resolve-Path "$PSScriptRoot/../scripts/windows-work-tools.ps1").Path
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Path, [ref]$null, [ref]$errors)
@@ -21,11 +26,15 @@ BeforeAll {
         if (-not $definition) { throw "$($script:Path) does not define $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
     }
-    $text = Get-Content -Raw $script:Path
+    # The lists' own top-level assignments, however they are spaced.
     foreach ($name in 'CoreApps', 'DevWingetApps') {
-        $list = [regex]::Match($text, "(?ms)^\`$$name = @\(.*?^\)").Value
-        if (-not $list) { throw "$($script:Path) does not define `$$name" }
-        . ([scriptblock]::Create($list))
+        $assignment = $ast.Find({ param($node)
+            $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Parent -eq $ast.EndBlock -and
+            $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $node.Left.VariablePath.UserPath -eq $name }, $false)
+        if (-not $assignment) { throw "$($script:Path) does not assign `$$name at the top level" }
+        . ([scriptblock]::Create($assignment.Extent.Text))
     }
 
     # What the two functions call, so that each can be replaced by a Mock.
@@ -38,9 +47,14 @@ BeforeAll {
     function Invoke-NativeCapture { param([scriptblock]$Command) }
     function Invoke-NativeOutput { param([scriptblock]$Command) }
 
-    # Shown once, matched case-sensitively: Pester's -Contain ignores case.
+    # The lines a function showed: its Write-Host output, as the console would get it.
+    function script:Get-Shown {
+        param([scriptblock]$Run)
+        @(& $Run 6>&1 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
+            ForEach-Object { "$($_.MessageData)" })
+    }
+
     $script:CoreSignIn = '  - Sign in to 1Password, Slack, Zoom, Google Chrome, and Microsoft Office'
-    $script:SavedNonInteractive = $env:NONINTERACTIVE
 }
 
 AfterAll {
@@ -50,10 +64,9 @@ AfterAll {
 
 Describe 'The work tools name their apps as macOS does (#229)' {
     BeforeEach {
-        $script:Shown = @()
-        Mock Write-Host { $script:Shown += "$Object" }
-        Mock Write-Info { $script:Shown += "==> $Message" }
-        Mock Write-Success { $script:Shown += "==> $Message" }
+        # Write-Info and Write-Success print through Write-Host in the script too.
+        Mock Write-Info { Write-Host "==> $Message" }
+        Mock Write-Success { Write-Host "==> $Message" }
         Mock Write-CsaLog {}
         Mock Has-Command { $false }
         Mock Get-ToolVersion { '1.0' }
@@ -64,32 +77,37 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         Remove-Item env:NONINTERACTIVE -ErrorAction SilentlyContinue
     }
 
+    # Each expected line is matched exactly once and case-sensitively: Pester's -Contain ignores case.
     It 'shows the menu with the apps named, ordered and joined as macOS does' {
-        Select-Profile
-        @($script:Shown | Where-Object { $_ -ceq '  1) Core - 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI' }).Count | Should -Be 1 -Because "it prints   1) Core - 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI"
-        @($script:Shown | Where-Object { $_ -ceq '  2) Core + Developer - adds VS Code, AWS CLI, Wrangler' }).Count | Should -Be 1 -Because "it prints   2) Core + Developer - adds VS Code, AWS CLI, Wrangler"
+        $shown = Get-Shown { Select-Profile }
+        @($shown | Where-Object { $_ -ceq '  1) Core - 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI' }).Count |
+            Should -Be 1 -Because 'the menu shows the core profile once'
+        @($shown | Where-Object { $_ -ceq '  2) Core + Developer - adds VS Code, AWS CLI, Wrangler' }).Count |
+            Should -Be 1 -Because 'the menu shows the developer profile once'
     }
 
-    It 'tells Core users to sign in to every core app, joined as macOS does' {
-        $script:InstallDev = $false
-        Show-Summary
-        @($script:Shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because "it prints the core sign-in line"
-    }
-
-    It 'tells Developer users the same, and calls the editor VS Code' {
-        $script:InstallDev = $true
+    It 'tells <Profile> users, <Gh>, to sign in to every core app, joined as macOS does' -ForEach @(
+        @{ Profile = 'Core';      Dev = $false; Gh = 'without gh' }
+        @{ Profile = 'Core';      Dev = $false; Gh = 'with gh' }
+        @{ Profile = 'Developer'; Dev = $true;  Gh = 'without gh' }
+        @{ Profile = 'Developer'; Dev = $true;  Gh = 'with gh' }
+    ) {
+        $script:InstallDev = $Dev
+        if ($Gh -eq 'with gh') { Mock Has-Command { $Name -eq 'gh' } }
         Mock Test-WingetInstalled { $Id -eq 'Microsoft.VisualStudioCode' }
-        Show-Summary
-        @($script:Shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because "it prints the core sign-in line"
-        @($script:Shown | Where-Object { $_ -ceq '  VS Code ........... installed' }).Count | Should -Be 1 -Because "it prints   VS Code ........... installed"
+        $shown = Get-Shown { Show-Summary }
+        @($shown | Where-Object { $_ -ceq $script:CoreSignIn }).Count | Should -Be 1 -Because 'the next steps name every core app once'
+        $editor = @($shown | Where-Object { $_ -ceq '  VS Code ........... installed' }).Count
+        $editor | Should -Be ([int]$Dev) -Because 'the developer summary calls the editor VS Code'
     }
 
-    It 'joins one app, or none, without a separator, even under strict mode' {
+    It 'joins one app, or none, and skips a missing entry, even under strict mode' {
         Set-StrictMode -Version Latest
         try {
             Join-Labels @(@{ Label = 'Slack' }) ', and ' | Should -BeExactly 'Slack'
             Join-Labels @() ', and ' | Should -BeExactly ''
             Join-Labels $null ', and ' | Should -BeExactly ''
+            Join-Labels @(@{ Label = 'Slack' }, $null, @{ Label = 'Zoom' }) ', and ' | Should -BeExactly 'Slack, and Zoom'
         } finally {
             Set-StrictMode -Off
         }
