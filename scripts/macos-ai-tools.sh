@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T01:32Z"
+SCRIPT_VERSION="2026-12-22T01:38Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1203,7 +1203,7 @@ node_action() {
       "$prefix"/*)
         if [[ -L "$first" ]]; then
           target="$(readlink "$first" 2>/dev/null)" || target=""
-          [[ "$target" == *Cellar/* ]] && homebrews=1
+          if [[ "$target" == *Cellar/* ]]; then homebrews=1; fi
         fi
         ;;
     esac
