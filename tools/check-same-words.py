@@ -216,21 +216,44 @@ def to_files(lines: list[str], side: str) -> set[int]:
     return hidden
 
 
-def phrases(lines: list[str], side: str) -> list[str]:
-    out: dict[str, None] = {}
+def shown(lines: list[str], side: str) -> list[tuple[str, re.Match[str] | None]]:
+    """Each line as the shell reads it, without comments or what is written to a file, with its print
+    call if it has one. A heredoc written to a file is skipped; one that is printed can't be read."""
     lines = joined(lines, side)
     to_file = to_files(lines, side)
+    out, ends = [], None
     for i, line in enumerate(lines):
-        if HIDDEN[side].search(line):
-            raise Unreadable(line.strip())
+        if ends is not None:                    # inside a heredoc written to a file
+            ends = None if line.strip() == ends else ends
+            continue
         line = COMMENT.sub(lambda m: m.group(1) or "", line)
-        if i in to_file or TO_FILE[side].search(STRING.sub('""', line)):
-            continue                            # written to a file, not to the user
+        if i in to_file:
+            continue
+        code = STRING.sub('""', line)
+        if HIDDEN[side].search(line):
+            word = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)", line) if side == MAC else None
+            if not (word and TO_FILE[side].search(code)):
+                raise Unreadable(line.strip())
+            ends = word.group(1)
+            continue
         line = without_calls(line)              # a print inside $( ... ) is not this step's
         said = PRINTS[side].search(line)
+        if said and TO_FILE[side].search(STRING.sub('""', line[said.start():])):
+            continue                            # the print itself goes to a file, not to the user
+        out.append((line, said))
+    return out
+
+
+def phrases(lines: list[str], side: str) -> list[str]:
+    out: dict[str, None] = {}
+    for line, said in shown(lines, side):
         if not said:
             continue
-        for double, single in STRING.findall(line[said.start():]):
+        printed = line[said.start():]
+        if side == WIN:                         # -ForegroundColor "Cyan" sets how it looks, not what it says
+            printed = re.sub(r"""("(?:[^"`]|`.)*"|'[^']*')|\s-[A-Za-z]\w*\s+(?:"[^"]*"|'[^']*'|\S+)""",
+                             lambda m: m.group(1) or " ", printed)
+        for double, single in STRING.findall(printed):
             for part in VARIABLE.split((double or single).replace('\\"', '"').replace('`"', '"')):
                 for piece in BREAK.split(part):
                     phrase = words(piece)
@@ -242,8 +265,8 @@ def phrases(lines: list[str], side: str) -> list[str]:
 def compare(mac: list[str], win: list[str]) -> list[tuple[str, str]]:
     """(the platform that says it, the phrase) for everything the other one doesn't say."""
     found = []
-    for side, ours, theirs in ((MAC, mac, win), (WIN, win, mac)):
-        said = f" {words(' '.join(theirs))} "
+    for side, ours, theirs, other in ((MAC, mac, win, WIN), (WIN, win, mac, MAC)):
+        said = f" {words(' '.join(line for line, _ in shown(theirs, other)))} "  # not its comments or files
         found += [(side, p) for p in phrases(ours, side) if f" {p} " not in said]
     return found
 
@@ -353,6 +376,25 @@ def self_test() -> int:
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >> "$HOME/.zshrc"\n')])
     case("a print to stderr is said", 'says "probe pending"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >&2\n')])
+    case("a line the other side writes to a file only is not said there", 'Show-Summary says "set your git name',
+         [("macos-work-tools.sh", 'Set your Git name: git config --global user.name \\"Your Name\\""\n',
+           'Set your Git name: git config --global user.name \\"Your Name\\"" >> "$debug_log"\n')])
+    case("a line the other side has only in a comment is not said there", 'Show-Summary says "set your git name',
+         [("macos-work-tools.sh", '    echo "  - Set your Git name: git config --global user.name \\"Your Name\\""\n',
+           '    : # Set your Git name: git config --global user.name\n')])
+    case("a print after a probe redirected to /dev/null is said", 'says "gemini executable disappeared"',
+         [(ai, '    info "Updating Gemini CLI"\n',
+           '    info "Updating Gemini CLI"\n    command -v gemini >/dev/null || warn "Gemini executable disappeared"\n')])
+    case("a colour given to a print is not said", None,
+         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Host "Updating Gemini CLI" -ForegroundColor "Cyan"\n')])
+    case("a heredoc written to a file is not said", None,
+         [(ai, '    info "Updating Gemini CLI"\n',
+           '    info "Updating Gemini CLI"\n    cat >> "$HOME/.zshrc" <<\'EOF\'\nexport GEMINI_PROBE=1\nEOF\n')])
+    case("a heredoc named in a comment is not one", None,
+         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI" # originally cat <<EOF\n')])
+    case("a Windows print continued on the next line is read whole", 'says "requires a restart"',
+         [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
+           '        Write-Info "Updating Gemini CLI"\n        Write-Warn "Installation" `\n            "requires a restart"\n')])
     case("a print to /dev/stderr is said", 'says "probe pending"',
          [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
     case("a group written to a file is not said", None,

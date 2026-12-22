@@ -656,6 +656,8 @@ Worth knowing individually:
   step that prints nothing on one side is compared like any other. It doesn't see a phrase a step gets
   from another function, or the condition it is printed under. It reads text where it is written, not
   where it is used: a prompt kept in `$question` counts as said even if `Read-Host` stops passing it.
+  It compares words, not quoting: a copyable command that loses its quotes on one side still passes.
+  A heredoc written to a file is skipped; one that is printed is reported as unreadable.
 - **`check-app-lists.py`** — the third kind of duplication: repeated *data* within one
   script. Each work-tools script declares its app sets once: on macOS `CSA_CORE_APPS`
   (`label:cask:app-bundle`) and `CSA_DEV_TOOLS` (`label:kind:package:probe`, kind

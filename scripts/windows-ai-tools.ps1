@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T00:43Z"
+$ScriptVersion = "2026-12-22T00:57Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2856,7 +2856,7 @@ function Show-Summary {
     Write-Info "Reference:"
     Write-Host "  claude plugin marketplace update   refresh the plugin marketplaces"
     Write-Host "  (auto-update per marketplace is opt-in -- toggle from /plugin in Claude Code)"
-    Write-Host "  Claude Code updates itself; for the other tools, run this installer again or the update script: windows-update.ps1"
+    Write-Host "  Claude Code updates itself; most other tools update with the update script: windows-update.ps1"
     Write-Host ""
     Write-Info "Learn Claude Code in your terminal:"
     Write-Host "  /powerup  -- interactive lessons with animated demos, one feature at a time"

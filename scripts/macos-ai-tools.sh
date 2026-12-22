@@ -3613,7 +3613,7 @@ summary() {
   info "Reference:"
   echo "  claude plugin marketplace update   refresh the plugin marketplaces"
   echo "  (auto-update per marketplace is opt-in — toggle from /plugin in Claude Code)"
-  echo "  Claude Code updates itself; for the other tools, run this installer again or the update script: macos-update.sh"
+  echo "  Claude Code updates itself; most other tools update with the update script: macos-update.sh"
   echo ""
   info "Learn Claude Code in your terminal:"
   echo "  /powerup  — interactive lessons with animated demos, one feature at a time"
