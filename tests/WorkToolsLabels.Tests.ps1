@@ -4,6 +4,8 @@
 #   1) Core — 1Password, Slack, Zoom, Google Chrome, Microsoft Office, Git, GitHub CLI
 #   2) Core + Developer — adds VS Code, AWS CLI, Wrangler
 # (Windows writes "-" for macOS's "—": check-same-words.py records why.)
+# tests/test_work_tools_labels.py renders macOS's menu and summary and requires these same lines
+# there, read from this file, so neither platform's text can change alone.
 #
 # Join-Labels, Select-Profile, Show-Summary and the two app lists are taken from the shipping
 # script's syntax tree. The menu and the summary are rendered, and what they print is read
