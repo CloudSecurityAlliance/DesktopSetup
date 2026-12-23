@@ -164,17 +164,22 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
     }
     AfterEach { $script:InstallDev = $false }
 
+    # One AWS CLI row, whatever it says: two would contradict each other.
+    function script:AwsRows { param([string[]]$Shown) @($Shown | Where-Object { $_ -like '  AWS CLI *' }) }
+
     It 'shows the AWS CLI''s version when aws is on PATH' {
         Mock Has-Command { $Name -eq 'aws' }
         $shown = Get-Shown { Show-Preflight }
         $shown | Should -Contain '  AWS CLI .... installed (aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64)'
         $shown | Should -Contain '  VS Code .... installed'
+        (AwsRows $shown).Count | Should -Be 1
         Should -Invoke Get-ToolVersion -ParameterFilter { $Name -eq 'aws' -and $Arg -eq '--version' }
     }
 
     It 'says only installed when aws is not on PATH yet' {
         $shown = Get-Shown { Show-Preflight }
         $shown | Should -Contain '  AWS CLI .... installed'
+        (AwsRows $shown).Count | Should -Be 1
         Should -Invoke Get-ToolVersion -Times 0 -ParameterFilter { $Name -eq 'aws' }
     }
 
@@ -183,5 +188,14 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
         Mock Test-WingetInstalled { $Id -ne 'Amazon.AWSCLI' }
         $shown = Get-Shown { Show-Preflight }
         $shown | Should -Contain '  AWS CLI .... install via winget'
+        (AwsRows $shown).Count | Should -Be 1
+    }
+
+    It 'says only installed when aws prints no version' {
+        Mock Has-Command { $Name -eq 'aws' }
+        Mock Get-ToolVersion { $null }
+        $shown = Get-Shown { Show-Preflight }
+        $shown | Should -Contain '  AWS CLI .... installed'
+        (AwsRows $shown).Count | Should -Be 1
     }
 }

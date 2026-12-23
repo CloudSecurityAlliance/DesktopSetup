@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-23T15:32Z"
+$ScriptVersion = "2026-12-23T15:42Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -717,10 +717,11 @@ function Show-Preflight {
         foreach ($app in $DevWingetApps) {
             if (Test-WingetInstalled $app.Id) {
                 $cli = $devCli[$app.Id]
-                if ($cli -and (Has-Command $cli)) {
-                    $cliVer = Get-ToolVersion $cli '--version'
+                $cliVer = $null
+                if ($cli -and (Has-Command $cli)) { $cliVer = Get-ToolVersion $cli '--version' }
+                if ($cliVer) {
                     Write-Host "  $($app.Label) .... installed ($cliVer)"
-                } else {
+                } else {   # no command, or it printed no version: no empty "()"
                     Write-Host "  $($app.Label) .... installed"
                 }
             } else {
