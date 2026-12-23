@@ -850,7 +850,7 @@ Expected: output shows the existing marketplace-refresh info line and no new plu
 
 Have Hannah (or anyone with a fresh Windows setup) rerun:
 ```powershell
-irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 | iex
+irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 ```
 
 Expected: after the existing marketplace-registration step, a new pass that registers any missing marketplaces (from the plugin list) and installs the default plugin set. Failures print with captured stderr.

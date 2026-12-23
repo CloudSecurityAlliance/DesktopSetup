@@ -18,11 +18,11 @@
 # The app lists themselves are $CoreApps and $DevWingetApps below; this comment is a summary.
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-work-tools.ps1 | iex
+#   irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-work-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-23T15:42Z"
+$ScriptVersion = "2026-12-23T16:26Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -1143,7 +1143,7 @@ function Show-Summary {
     }
     Write-Host ""
     Write-Host "  To install AI tools (Claude Code, Codex, Gemini):"
-    Write-Host "    irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 | iex"
+    Write-Host "    irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex"
     Write-Host ""
 }
 

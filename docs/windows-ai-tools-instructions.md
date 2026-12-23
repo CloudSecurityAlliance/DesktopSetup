@@ -9,7 +9,7 @@ Write `scripts/windows-ai-tools.ps1` — a PowerShell bootstrap script that inst
 The script is invoked by the user running this in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 | iex
+irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 ```
 
 This is the native PowerShell idiom and preserves interactive stdin correctly.

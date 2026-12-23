@@ -8,17 +8,17 @@
 #
 # Prerequisites: git, gh (authenticated), claude
 # Missing tools?  Run the AI tools installer first:
-#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s")
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s")
 #
 # Usage:
-#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO)
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- ORG/REPO)
 #
 # Example:
-#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- CloudSecurityAlliance-Internal/Training-Documentation)
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)" && bash -c "$s" -- CloudSecurityAlliance-Internal/Training-Documentation)
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-21T20:51Z"
+SCRIPT_VERSION="2026-12-23T16:05Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -220,10 +220,10 @@ if [[ -z "$REPO_SLUG" ]]; then
   error "No repository specified."
   echo ""
   echo "  Usage:"
-  echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- ORG/REPO)"
+  echo "    (s=\"\$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- ORG/REPO)"
   echo ""
   echo "  Example:"
-  echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- CloudSecurityAlliance-Internal/Training-Documentation)"
+  echo "    (s=\"\$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/clone-and-claude.sh)\" && bash -c \"\$s\" -- CloudSecurityAlliance-Internal/Training-Documentation)"
   echo ""
   exit 1
 fi
@@ -263,13 +263,13 @@ if [[ ${#MISSING[@]} -gt 0 ]]; then
   if ! has_command git || ! has_command gh; then
     echo "  First, install work tools (Git, GitHub CLI, and more):"
     echo ""
-    echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)\" && bash -c \"\$s\")"
+    echo "    (s=\"\$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)\" && bash -c \"\$s\")"
     echo ""
   fi
   if ! has_command claude; then
     echo "  Install AI tools (Claude Code, Codex, Gemini):"
     echo ""
-    echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\")"
+    echo "    (s=\"\$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\")"
     echo ""
   fi
   echo "  Then re-run this script."

@@ -97,13 +97,15 @@ ONE_SIDED: dict[tuple[str, str, str], dict[str, str]] = {
         "your shell configuration has been updated": RELOAD, "source / zprofile": RELOAD,
         "homebrew s line is in": RELOAD, "not / zprofile": RELOAD, "source that file instead": RELOAD,
         "or open a new terminal": RELOAD,
-        "s curl -fssl https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
+        # The command's quotes split it in two: before and after the header's.
+        "s curl -fssl -h cache-control": COMMAND,
+        "no-cache https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
         "macos-ai-tools sh bash -c s": COMMAND,
         **dict.fromkeys(BANNER, RELOAD)},
     ("macos-work-tools.sh", "summary", WIN): {
         "vs code": VERSIONS, "aws cli": VERSIONS, "wrangler": VERSIONS,
         "irm https //raw githubusercontent com/cloudsecurityalliance/desktopsetup/head/scripts/"
-        "windows-ai-tools ps1 iex": COMMAND},
+        "windows-ai-tools ps1 -headers cache-control no-cache iex": COMMAND},
     ("macos-update.sh", "sync_plugin_marketplaces", MAC): dict.fromkeys(
         ("refreshing plugin marketplaces", "marketplace update failed", "continuing"),
         "windows-update.ps1 does the refresh, in the same words, in Main"),

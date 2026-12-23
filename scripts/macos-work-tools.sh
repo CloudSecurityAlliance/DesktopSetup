@@ -22,11 +22,11 @@
 # The lists themselves are CSA_CORE_APPS and CSA_DEV_TOOLS below; this comment is a summary.
 #
 # Usage:
-#   (s="$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s")
+#   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-work-tools.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-22T21:38Z"
+SCRIPT_VERSION="2026-12-23T16:05Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -1270,7 +1270,7 @@ summary() {
   fi
   echo ""
   echo "  To install AI tools (Claude Code, Codex, Gemini):"
-  echo "    (s=\"\$(curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\")"
+  echo "    (s=\"\$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)\" && bash -c \"\$s\")"
   echo ""
 
   # PATH reload banner: only when this run added a line to a shell config (#229, #247). It used to

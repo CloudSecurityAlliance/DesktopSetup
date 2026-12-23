@@ -192,6 +192,9 @@ check python3 tests/test_failures_are_reported.py --self-test
 step "the plan must cover what main() runs"
 check python3 tools/check-plan-covers-steps.py
 
+step "every fetch of this repository's raw files sends Cache-Control: no-cache"
+check python3 tools/check-no-cache.py
+
 if command -v pwsh >/dev/null; then
   step "powershell parse"
   check pwsh -NoProfile -c '

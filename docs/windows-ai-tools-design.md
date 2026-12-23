@@ -11,7 +11,7 @@ A single PowerShell script that installs and maintains the CSA AI coding environ
 The macOS scripts use `bash -c "$(...)"` rather than a pipe, to preserve interactive stdin. The Windows equivalent is:
 
 ```powershell
-irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 | iex
+irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 ```
 
 `irm` (Invoke-RestMethod) is native PowerShell and already the pattern used by Claude Code's own installer (`irm https://claude.ai/install.ps1 | iex`). PowerShell handles interactive stdin through the pipe correctly, so the `irm | iex` form works where the bash pipe equivalent does not.

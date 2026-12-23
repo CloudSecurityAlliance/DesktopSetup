@@ -262,6 +262,9 @@ jobs:
       - name: The plan must cover what main() runs (#80)
         run: python3 tools/check-plan-covers-steps.py
 
+      - name: Every fetch of this repository's raw files sends Cache-Control no-cache (#246)
+        run: python3 tools/check-no-cache.py
+
 
       - name: The checks must not change the working tree (#72)
         # A fresh checkout is clean, so "empty at the end" is the CI form of check-all.sh's

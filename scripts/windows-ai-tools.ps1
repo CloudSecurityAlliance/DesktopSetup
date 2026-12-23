@@ -19,11 +19,11 @@
 #  14. Google Gemini CLI (via npm)
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 | iex
+#   irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T16:22Z"
+$ScriptVersion = "2026-12-23T16:05Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
