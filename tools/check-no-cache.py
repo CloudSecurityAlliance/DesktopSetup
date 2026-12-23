@@ -16,6 +16,10 @@ URLs). It must carry the header in curl's form (`Cache-Control: no-cache`) or Po
 (`'Cache-Control' = 'no-cache'`, either quotes). The command may be code, a comment, a printed
 string or a line of Markdown: a command shown to a person is copied as shown.
 
+THE HEADER IS WRITTEN IN THE COMMAND. One held in a variable (`-Headers $headers`, `-H "$h"`)
+is reported: the guard can't follow a variable through reassignment, quoting and scope, so it
+fails closed, and every documented command writes the header out.
+
 WHAT IT DOES NOT SEE. A fetch whose URL reaches it through a variable that no file assigns
 literally, or through a function argument; a fetcher reached by another name; a command YAML
 folds together from several lines (`run: >-`), or a PowerShell backtick continuation inside a
@@ -181,14 +185,6 @@ def stages(line: str) -> list[str]:
     return out
 
 
-# The header held in a variable: $headers = @{ 'Cache-Control' = 'no-cache' } passed as
-# -Headers $headers in PowerShell, h='Cache-Control: no-cache' passed as -H "$h" in bash.
-HEADER_VAR = re.compile(r"""(?i)\$(\w+)\s*=\s*@\{[^}]*?['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
-HEADER_STR = re.compile(r"""(?i)(?:^|[\s;(])([A-Za-z_]\w*)=["']Cache-Control:\s*no-cache""")
-PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H|--header)(?:\s+|=)["']?\$\{?(\w+)""")
-# Every assignment of a name, to tell one that always holds the header from one reassigned.
-ANY_HASH = re.compile(r"(?i)\$(\w+)\s*=\s*@\{")
-ANY_STR = re.compile(r"""(?:^|[\s;(])([A-Za-z_]\w*)=["']""")
 PRINTF_FETCH = re.compile(FETCHER.pattern + r".*%s")
 
 
@@ -206,13 +202,6 @@ def audit(files: dict[str, str]) -> list[str]:
         foreign = {fold(f) for f in foreign_vars(text)}
         names = {v for v in all_names if fold(v) not in foreign}
         var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
-        # Comments stripped first: a commented-out entry isn't in the hashtable.
-        bare = "\n".join(code_part(x) for x in text.replace("\r\n", "\n").split("\n"))
-        # Held only if every assignment of the name holds the header: a later one without it
-        # replaces it (the guard doesn't follow the order).
-        holding = HEADER_VAR.findall(bare) + HEADER_STR.findall(bare)
-        assigned = ANY_HASH.findall(bare) + [n for n in ANY_STR.findall(bare) if n in holding]
-        held = {h.lower() for h in holding if assigned.count(h) == holding.count(h)}
         for n, line in commands(text, path):
             # Each stage on its own: in `curl URL | grep 'Cache-Control: no-cache'` the header is
             # grep's, and in `curl -H ... A && curl B` the first header isn't B's.
@@ -225,8 +214,9 @@ def audit(files: dict[str, str]) -> list[str]:
                 # the address from a `%s` the arguments fill. `has_command curl` fetches nothing.
                 if not here and ("://" in stage or not mentions or not PRINTF_FETCH.search(stage)):
                     continue
-                passed = {v.lower() for v in PASSED_VAR.findall(stage)}
-                if not HEADER.search(stage) and not (passed & held):
+                # The header must be written in the command itself, the documented form: one
+                # held in a variable ($headers, "$h") is reported, as the guard can't follow it.
+                if not HEADER.search(stage):
                     problems.append(f"{path}:{n}: fetches this repository's files without "
                                     f"Cache-Control: no-cache: {line.strip()[:140]}")
                     break
@@ -309,20 +299,14 @@ def self_test() -> None:
     remark = {**ok, "y.ps1": "irm \"$CsaRawBase/a.ps1\" -Headers @{ # refresh after release\r\n"
                              "    'Cache-Control' = 'no-cache'\r\n}\r\n"}
     assert audit(remark) == [], audit(remark)
-    # The header held in a variable, and a hashtable with a second entry.
-    held = {**ok, "y.ps1": "$headers = @{'Cache-Control'='no-cache'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"
-                           "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
-    assert audit(held) == [], audit(held)
-    unheld = {**ok, "y.ps1": "$headers = @{'Accept'='text/plain'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
-    assert len(audit(unheld)) == 1, audit(unheld)
-    # Reassigned without the header: the header no longer goes.
-    unheld = {**ok, "y.ps1": "$headers = @{'Cache-Control'='no-cache'}\r\n$headers = @{'Accept'='text/plain'}\r\n"
-                             "irm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
-    assert len(audit(unheld)) == 1, audit(unheld)
-    # wget's --header=VALUE form.
-    eq = {**ok, "y.sh": "h='Cache-Control: no-cache'\nwget --header=\"$h\" -qO- \"$CSA_RAW_BASE/x.sh\"\n"}
-    assert audit(eq) == [], audit(eq)
-    assert len(audit(unheld)) == 1, audit(unheld)
+    # A hashtable with a second entry still carries the header.
+    second = {**ok, "y.ps1": "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
+    assert audit(second) == [], audit(second)
+    # A header held in a variable isn't followed: it is reported, failing closed.
+    for held in ("$headers = @{'Cache-Control'='no-cache'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n",
+                 "h='Cache-Control: no-cache'\nwget --header=\"$h\" -qO- \"$CSA_RAW_BASE/x.sh\"\n"):
+        name = "y.ps1" if "irm" in held else "y.sh"
+        assert len(audit({**ok, name: held})) == 1, (held, audit({**ok, name: held}))
     # A file with a NUL byte is binary; archives/ and this file are skipped.
     assert is_text(b"curl x\n") and not is_text(b"curl x\0\n")
     assert select("logo.png", b"\x89PNG\0\0") is None and select("archives/x.sh", b"curl") is None
@@ -333,13 +317,6 @@ def self_test() -> None:
     assert audit({**ok, "y.sh": fmt}) == [], audit({**ok, "y.sh": fmt})
     bare_fmt = fmt.replace("-H '\"'\"'Cache-Control: no-cache'\"'\"' ", "")
     assert len(audit({**ok, "y.sh": bare_fmt})) == 1, audit({**ok, "y.sh": bare_fmt})
-    # A commented-out entry isn't in the hashtable; bash's header in a variable counts.
-    hushvar = {**ok, "y.ps1": "$headers = @{\r\n    'Accept' = 'text/plain'\r\n    # 'Cache-Control' = 'no-cache'\r\n}\r\n"
-                              "irm \"$CsaRawBase/x.ps1\" -Headers $headers\r\n"}
-    assert len(audit(hushvar)) == 1, audit(hushvar)
-    shvar = {**ok, "y.sh": "cache_header='Cache-Control: no-cache'\ncurl -H \"$cache_header\" \"$CSA_RAW_BASE/x.sh\"\n"
-                           "curl --header \"$cache_header\" \"$CSA_RAW_BASE/y.sh\"\n"}
-    assert audit(shvar) == [], audit(shvar)
     # Each fetch in a bash group is its own; a command that only names curl fetches nothing.
     group = {**ok, "y.sh": '{ curl -fsSL -H \'Cache-Control: no-cache\' "$CSA_RAW_BASE/a.txt"; curl -fsSL "$CSA_RAW_BASE/b.txt"; } | sort -u\n'}
     assert len(audit(group)) == 1, audit(group)

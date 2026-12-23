@@ -694,7 +694,8 @@ Worth knowing individually:
 - **`check-no-cache.py`** — every command that fetches this repository's files from
   `raw.githubusercontent.com` sends `Cache-Control: no-cache`: in code, comments, printed text
   and Markdown, whether it names the URL or a variable a tracked file assigns it to
-  ([#246](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/246)). `archives/` is
+  ([#246](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/246)). Write the header
+  in the command itself: one held in a variable is reported, as the guard fails closed. `archives/` is
   skipped; its commands point at paths `main` no longer serves. `--rev 4f215ef` reports the 26
   commands #246 fixed. It reads lines, not a grammar, so it doesn't see a URL passed through a
   function argument or a variable no file assigns literally, or a command a workflow's `run:`
