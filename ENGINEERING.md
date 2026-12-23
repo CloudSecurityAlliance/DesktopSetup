@@ -691,6 +691,13 @@ Worth knowing individually:
   them, and a new spelling of an install or a list change may need a new pattern and a self-test
   case. **A change made through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
   entries without naming the list on that line.
+- **`check-no-cache.py`** — every command that fetches this repository's files from
+  `raw.githubusercontent.com` sends `Cache-Control: no-cache`: in code, comments, printed text
+  and Markdown, whether it names the URL or a variable a tracked file assigns it to
+  ([#246](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/246)). `archives/` is
+  skipped; its commands point at paths `main` no longer serves. `--rev 4f215ef` reports the 26
+  commands #246 fixed. It doesn't see a URL passed through a function argument or a variable
+  no file assigns literally.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
   agreed to, across all eight entry points; a script in `scripts/` with a main and a plan that
   it doesn't list is reported. The work tools' app sets have no row per app to name: for those
@@ -1453,7 +1460,8 @@ failure looks exactly like success. Runbook: [`docs/periodic-sweep.md`](docs/per
 
 ## Bootstrap commands
 
-Every one carries `Cache-Control: no-cache`. Keep it.
+Every one carries `Cache-Control: no-cache`. Keep it: `tools/check-no-cache.py` fails any fetch of
+this repository's files without it, printed or documented ones included.
 
 ```bash
 # macOS — work tools / AI tools / update everything / CSA layer only

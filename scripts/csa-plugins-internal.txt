@@ -21,7 +21,7 @@
 #      claude plugin marketplace add CloudSecurityAlliance-Internal/Training-Plugins
 #
 #   2. Install every plugin from this file in one go:
-#      curl -fsSL https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/csa-plugins-internal.txt \
+#      curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/csa-plugins-internal.txt \
 #        | grep -v -E '^\s*(#|$)' \
 #        | xargs -n1 claude plugin install
 #
