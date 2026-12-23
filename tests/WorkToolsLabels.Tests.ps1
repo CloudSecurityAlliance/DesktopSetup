@@ -22,7 +22,7 @@ BeforeAll {
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Path, [ref]$null, [ref]$errors)
     if ($errors) { throw "cannot parse $($script:Path): $($errors.Count) error(s)" }
-    foreach ($name in 'Join-Labels', 'Select-Profile', 'Show-Summary') {
+    foreach ($name in 'Join-Labels', 'Select-Profile', 'Show-Summary', 'Show-Preflight') {
         $definition = $ast.Find({ param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "$($script:Path) does not define $name" }
@@ -48,6 +48,7 @@ BeforeAll {
     function Test-WingetInstalled { param([string]$Id) }
     function Invoke-NativeCapture { param([scriptblock]$Command) }
     function Invoke-NativeOutput { param([scriptblock]$Command) }
+    function Get-NpmForecast { }
 
     # The lines a function showed, as the console would: Write-Host's records (tagged PSHOST;
     # Write-Information's are hidden by default), a -NoNewline write joined to the next one,
@@ -148,5 +149,39 @@ Describe 'The work tools name their apps as macOS does (#229)' {
         } finally {
             Set-StrictMode -Off
         }
+    }
+}
+
+Describe 'The developer plan shows an installed CLI''s version, as macOS''s does (#229 item 8)' {
+    BeforeEach {
+        Mock Write-Info { Write-Host "==> $Message" }
+        Mock Has-Command { $false }
+        Mock Get-ToolVersion { 'aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64' }
+        Mock Test-WingetInstalled { $true }
+        Mock Get-ItemPropertyValue { 1 }
+        Mock Get-NpmForecast { 'present' }
+        $script:InstallDev = $true
+    }
+    AfterEach { $script:InstallDev = $false }
+
+    It 'shows the AWS CLI''s version when aws is on PATH' {
+        Mock Has-Command { $Name -eq 'aws' }
+        $shown = Get-Shown { Show-Preflight }
+        $shown | Should -Contain '  AWS CLI .... installed (aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64)'
+        $shown | Should -Contain '  VS Code .... installed'
+        Should -Invoke Get-ToolVersion -ParameterFilter { $Name -eq 'aws' -and $Arg -eq '--version' }
+    }
+
+    It 'says only installed when aws is not on PATH yet' {
+        $shown = Get-Shown { Show-Preflight }
+        $shown | Should -Contain '  AWS CLI .... installed'
+        Should -Invoke Get-ToolVersion -Times 0 -ParameterFilter { $Name -eq 'aws' }
+    }
+
+    It 'says install when the AWS CLI is not installed, whatever is on PATH' {
+        Mock Has-Command { $Name -eq 'aws' }
+        Mock Test-WingetInstalled { $Id -ne 'Amazon.AWSCLI' }
+        $shown = Get-Shown { Show-Preflight }
+        $shown | Should -Contain '  AWS CLI .... install via winget'
     }
 }

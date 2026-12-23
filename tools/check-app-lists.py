@@ -209,6 +209,9 @@ ALLOWED = [
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
     (WIN, "Show-Summary", 'Write-Host "  AWS CLI ........... $awsVer"',
      "Show-Summary's dev block is outside $DevWingetApps by #73's design: it reports CLI versions"),
+    (WIN, "Show-Preflight", '$devCli = @{ "Amazon.AWSCLI" = "aws" }',
+     "the command whose version the plan shows for an installed app, which the list's label and Id "
+     "can't express; macOS's list holds it as the probe field (#229 item 8)"),
 ]
 
 
