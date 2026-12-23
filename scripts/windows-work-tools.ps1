@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T17:46Z"
+$ScriptVersion = "2026-12-23T15:42Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -711,9 +711,19 @@ function Show-Preflight {
         Write-Host ""
         Write-Host "  -- Developer --"
 
+        # The command an app's version comes from, where it has one: the plan shows it, as
+        # macOS's plan does for a formula (#229 item 8). The list holds a label and an Id only.
+        $devCli = @{ "Amazon.AWSCLI" = "aws" }
         foreach ($app in $DevWingetApps) {
             if (Test-WingetInstalled $app.Id) {
-                Write-Host "  $($app.Label) .... installed"
+                $cli = $devCli[$app.Id]
+                $cliVer = $null
+                if ($cli -and (Has-Command $cli)) { $cliVer = Get-ToolVersion $cli '--version' }
+                if ($cliVer) {
+                    Write-Host "  $($app.Label) .... installed ($cliVer)"
+                } else {   # no command, or it printed no version: no empty "()"
+                    Write-Host "  $($app.Label) .... installed"
+                }
             } else {
                 Write-Host "  $($app.Label) .... install via winget"
             }
