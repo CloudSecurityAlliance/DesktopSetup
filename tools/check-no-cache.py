@@ -34,6 +34,8 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = "raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup"
+# The name ends at the slash: DesktopSetup-Fork is another repository.
+RAW_RE = re.compile(re.escape(RAW) + "/")
 SKIP_DIRS = ("archives/",)
 # This file: its self-test holds fetches without the header on purpose.
 SKIP_FILES = ("tools/check-no-cache.py",)
@@ -41,8 +43,8 @@ TEXT = (".sh", ".ps1", ".py", ".md", ".txt", ".yml", ".yaml", ".json", ".psm1", 
 
 FETCHER = re.compile(r"(?i)(?<![\w-])(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?![\w-])")
 HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
-# NAME="...DesktopSetup..." in bash, $Name = '...' in PowerShell (also inside Markdown code).
-ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']https://""" + re.escape(RAW))
+# NAME="...DesktopSetup..." (or unquoted) in bash, $Name = '...' in PowerShell (also in Markdown).
+ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + "/")
 
 
 def files_at(rev: str | None) -> dict[str, str]:
@@ -76,14 +78,20 @@ def commands(text: str, path: str = "") -> list[tuple[int, str]]:
 
     def goes_on(line: str) -> bool:
         line = line.rstrip()
-        return line.endswith("\\") or (ps and line.endswith("`")) or (md and line.endswith((" `", "\t`")))
+        if line.endswith("\\") or (ps and line.endswith("`")) or (md and line.endswith((" `", "\t`"))):
+            return True
+        # PowerShell carries a fetch's open -Headers @{ onto the next lines by itself. Only a
+        # fetch's own hashtable: joining any open brace would swallow a loop's whole body.
+        return (ps or md) and "@{" in line and bool(FETCHER.search(line)) and line.count("{") > line.count("}")
 
     out, i = [], 0
     while i < len(lines):
         start, joined = i, lines[i]
-        while goes_on(joined) and i + 1 < len(lines):
+        while goes_on(joined) and i + 1 < len(lines) and i - start < 20:
             i += 1
-            joined = joined.rstrip()[:-1] + " " + re.sub(r"^\s*#", "", lines[i])
+            head = joined.rstrip()
+            head = head[:-1] if head.endswith(("\\", "`")) else head
+            joined = head + " " + re.sub(r"^\s*#", "", lines[i])
         out.append((start + 1, joined))
         i += 1
     return out
@@ -98,8 +106,26 @@ def foreign_vars(text: str) -> set[str]:
     they don't hold this repository's raw URL."""
     own, other = set(), set()
     for m in ASSIGN_ANY.finditer(text):
-        (own if m.group(2).startswith(RAW) else other).add(m.group(1))
+        (own if m.group(2).startswith(RAW + "/") else other).add(m.group(1))
     return other - own
+
+
+def code_part(line: str) -> str:
+    """A code line up to its trailing comment: a `#` after whitespace, outside quotes. A line
+    that is itself a comment (a usage example) is kept whole, as it is the command shown."""
+    if line.lstrip().startswith("#"):
+        return line
+    quote, prev = None, " "
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote and prev != "\\":
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and prev.isspace():
+            return line[:i]
+        prev = ch
+    return line
 
 
 def raw_vars(files: dict[str, str]) -> set[str]:
@@ -112,13 +138,14 @@ def audit(files: dict[str, str]) -> list[str]:
     problems = []
     for path, text in files.items():
         names = all_names - foreign_vars(text)
-        var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
+        flags = re.I if path.endswith((".ps1", ".psm1", ".md")) else 0   # PowerShell ignores case
+        var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
         for n, line in commands(text, path):
             if not FETCHER.search(line):
                 continue
-            if RAW not in line and not (var and var.search(line)):
+            if not RAW_RE.search(line) and not (var and var.search(line)):
                 continue
-            if not HEADER.search(line):
+            if not HEADER.search(code_part(line)):
                 problems.append(f"{path}:{n}: fetches this repository's files without "
                                 f"Cache-Control: no-cache: {line.strip()[:140]}")
     return problems
@@ -161,8 +188,23 @@ def self_test() -> None:
     assert audit(cont) == [], audit(cont)
     md_ps = {**ok, "y.md": f"irm {url} `\n    -Headers @{{'Cache-Control'='no-cache'}} | iex\n"}
     assert audit(md_ps) == [], audit(md_ps)
-    prose = {**ok, "y.md": f"Run `irm {url} | iex`\nthen `curl` it.\n"}
+    # Prose's closing backtick doesn't carry the next line's header onto the command.
+    prose = {**ok, "y.md": f"Run `irm {url} | iex`\nThe header `Cache-Control: no-cache` is missing.\n"}
     assert len(audit(prose)) == 1, audit(prose)
+    # An open hashtable carries the header onto the next lines.
+    table = {**ok, "y.ps1": "irm $CsaRawBase/x.ps1 -Headers @{\r\n    'Cache-Control' = 'no-cache'\r\n} | iex\r\n"}
+    assert audit(table) == [], audit(table)
+    # A header only in a trailing comment isn't sent.
+    note = {**ok, "y.sh": 'curl -fsSL "$CSA_RAW_BASE/u.sh" # TODO: add Cache-Control: no-cache\n'}
+    assert len(audit(note)) == 1, audit(note)
+    # An unquoted assignment names the URL too, and PowerShell's names ignore case.
+    bare = {**ok, "y.sh": f"readme=https://{RAW}/HEAD/README.md\ncurl -fsSL \"$readme\"\n"}
+    assert len(audit(bare)) == 1, audit(bare)
+    lower = {**ok, "y.ps1": 'irm "$csarawbase/README.md"\r\n'}
+    assert len(audit(lower)) == 1, audit(lower)
+    # Another repository whose name starts the same is not this one.
+    fork = {**ok, "y.sh": f"curl -fsSL https://{RAW}-Fork/HEAD/README.md\n"}
+    assert audit(fork) == [], audit(fork)
     # A file that points the name at another host isn't fetching this repository's files.
     elsewhere = {**ok, "t.Tests.ps1": "$CsaRawBase = 'https://example.invalid/scripts'\nirm \"$CsaRawBase/t.ps1\"\n"}
     assert audit(elsewhere) == [], audit(elsewhere)
