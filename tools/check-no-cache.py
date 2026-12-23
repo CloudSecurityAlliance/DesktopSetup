@@ -156,12 +156,16 @@ def code_part(line: str) -> str:
 
 
 def stages(line: str) -> list[str]:
-    """A command line cut at `|`, `||`, `&&` and `;`, except inside `{ }` (a hashtable's own `;`)."""
-    out, cur, depth, i = [], "", 0, 0
+    """A command line cut at `|`, `||`, `&&` and `;`, except inside a PowerShell `@{ }` (a
+    hashtable's own `;`). A bash `{ a; b; }` group is cut: each fetch in it is its own."""
+    out, cur, opened, i = [], "", [], 0
     while i < len(line):
         ch = line[i]
-        depth += ch == "{"
-        depth = max(0, depth - (ch == "}"))
+        if ch == "{":
+            opened.append(line[i - 1:i] == "@")
+        elif ch == "}" and opened:
+            opened.pop()
+        depth = sum(opened)
         if depth == 0 and line.startswith(("&&", "||"), i):
             out.append(cur)
             cur, i = "", i + 2
@@ -180,7 +184,8 @@ def stages(line: str) -> list[str]:
 # -Headers $headers in PowerShell, h='Cache-Control: no-cache' passed as -H "$h" in bash.
 HEADER_VAR = re.compile(r"""(?i)\$(\w+)\s*=\s*@\{[^}]*?['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
 HEADER_STR = re.compile(r"""(?i)(?:^|[\s;(])([A-Za-z_]\w*)=["']Cache-Control:\s*no-cache""")
-PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H)\s+["']?\$\{?(\w+)""")
+PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H|--header)\s+["']?\$\{?(\w+)""")
+PRINTF_FETCH = re.compile(FETCHER.pattern + r".*%s")
 
 
 def raw_vars(files: dict[str, str]) -> set[str]:
@@ -208,7 +213,9 @@ def audit(files: dict[str, str]) -> list[str]:
                 if not FETCHER.search(stage):
                     continue
                 here = RAW_RE.search(stage) or (var and var.search(stage))
-                if not here and ("://" in stage or not mentions):
+                # Without an address of its own, only printf's format counts: its fetch takes
+                # the address from a `%s` the arguments fill. `has_command curl` fetches nothing.
+                if not here and ("://" in stage or not mentions or not PRINTF_FETCH.search(stage)):
                     continue
                 passed = {v.lower() for v in PASSED_VAR.findall(stage)}
                 if not HEADER.search(stage) and not (passed & held):
@@ -314,8 +321,14 @@ def self_test() -> None:
     hushvar = {**ok, "y.ps1": "$headers = @{\r\n    'Accept' = 'text/plain'\r\n    # 'Cache-Control' = 'no-cache'\r\n}\r\n"
                               "irm \"$CsaRawBase/x.ps1\" -Headers $headers\r\n"}
     assert len(audit(hushvar)) == 1, audit(hushvar)
-    shvar = {**ok, "y.sh": "cache_header='Cache-Control: no-cache'\ncurl -H \"$cache_header\" \"$CSA_RAW_BASE/x.sh\"\n"}
+    shvar = {**ok, "y.sh": "cache_header='Cache-Control: no-cache'\ncurl -H \"$cache_header\" \"$CSA_RAW_BASE/x.sh\"\n"
+                           "curl --header \"$cache_header\" \"$CSA_RAW_BASE/y.sh\"\n"}
     assert audit(shvar) == [], audit(shvar)
+    # Each fetch in a bash group is its own; a command that only names curl fetches nothing.
+    group = {**ok, "y.sh": '{ curl -fsSL -H \'Cache-Control: no-cache\' "$CSA_RAW_BASE/a.txt"; curl -fsSL "$CSA_RAW_BASE/b.txt"; } | sort -u\n'}
+    assert len(audit(group)) == 1, audit(group)
+    probe = {**ok, "y.sh": 'has_command curl && curl -fsSL -H \'Cache-Control: no-cache\' "$CSA_RAW_BASE/a.txt"\n'}
+    assert audit(probe) == [], audit(probe)
     # Another repository whose name starts the same is not this one.
     fork = {**ok, "y.sh": f"curl -fsSL https://{RAW}-Fork/HEAD/README.md\n"}
     assert audit(fork) == [], audit(fork)
