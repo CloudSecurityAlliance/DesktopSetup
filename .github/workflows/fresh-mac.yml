@@ -46,6 +46,9 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      # One Mac at a time: GitHub's arm64 macOS pool is often short, and two jobs asking at once
+      # were both left without a runner (cancelled after 15 minutes, no step run) twice.
+      max-parallel: 1
       matrix:
         include:
           - mac: no Homebrew
