@@ -96,9 +96,15 @@ jobs:
         run: |
           # Marked lines, so whatever a startup file prints can't be read as the answer.
           probe="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
-            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"; print -r -- "CSA_PATH=$PATH"' 2>/dev/null </dev/null || true)"
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"; print -r -- "CSA_PATH=$PATH"; print -r -- "CSA_ZDOTDIR=${ZDOTDIR:-}"' 2>/dev/null </dev/null || true)"
           found="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_BREW=//p')"
           path="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_PATH=//p')"
+          zdotdir="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_ZDOTDIR=//p')"
+          # The snapshots hash ~/.z*: a ZDOTDIR elsewhere would put zsh's startup files out of their sight.
+          if [ -n "$zdotdir" ] && [ "$zdotdir" != "$HOME" ]; then
+            echo "::error::a new terminal reads its startup files from ZDOTDIR=$zdotdir, which this job doesn't snapshot"
+            exit 1
+          fi
           if [ -z "$path" ]; then
             echo "::error::the new terminal didn't answer, so nothing was measured: $probe"
             exit 1
@@ -157,3 +163,11 @@ jobs:
             exit 1
           fi
           echo "startup files unchanged by the second run"
+          # And it left Homebrew working: a rerun that broke brew would change no startup file either.
+          found="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"' 2>/dev/null </dev/null | sed -n 's/.*CSA_BREW=//p' || true)"
+          if [ "$found" != /opt/homebrew/bin/brew ] || ! /opt/homebrew/bin/brew --version >/dev/null; then
+            echo "::error::after the second run a new terminal finds '${found:-nothing}', or brew doesn't run"
+            exit 1
+          fi
+          echo "a new terminal still finds a working /opt/homebrew/bin/brew"
