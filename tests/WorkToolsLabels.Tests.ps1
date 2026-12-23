@@ -170,7 +170,7 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
     AfterEach { $script:InstallDev = $false }
 
     # One AWS CLI row, whatever it says: two would contradict each other.
-    function script:AwsRows { param([string[]]$Shown) @($Shown | Where-Object { $_ -like '  AWS CLI *' }) }
+    function script:AwsRows { param([string[]]$Shown) @($Shown | Where-Object { $_ -match '^\s*AWS CLI\b' }) }
 
     It 'shows the AWS CLI''s version when aws is on PATH' {
         Mock Has-Command { $Name -eq 'aws' }
