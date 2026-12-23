@@ -1,6 +1,6 @@
 # TODO — Code Audit Findings
 
-> ## Start here: open handoffs (updated 2026-11-11)
+> ## Start here: open handoffs (updated 2026-12-23)
 >
 > Picking up work cold, as a new AI session or a person? Each line below is a **handoff issue**:
 > the resume point for one piece of work, with its status, a file map, the reasoning, tasks in
@@ -9,9 +9,10 @@
 >
 > | Work | Handoff | First task |
 > |---|---|---|
+> | **The open backlog, in chunks:** macOS and shared work first, then one ordered Windows list. On 2026-12-23 the maintainer moved the work to the Windows session; what is left for a Mac is in chunk 5 and chunks 6 to 9 | [#220](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/220) | **On Windows:** item 1 of its "The Windows list", with [#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184)'s latest comment. **On a Mac:** the "Left" list in its chunk 5 |
 > | **Desktop AI apps:** Claude, ChatGPT, Gemini, Copilot desktop, and the wait before replacing a running app | [#168](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/168) | [#163](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/163): `check-all.sh` is red on a Windows host (the macOS half, #169, was fixed by #189 on 2026-11-11) |
-> | **Gemini CLI → Antigravity CLI:** Gemini CLI no longer accepts personal Google sign-in | [#172](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/172) | [#171](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/171): research Gemini CLI vs Antigravity CLI before changing any script |
-> | **Python 3.14 on Windows:** #179's Windows halves (the CSA Python resolver, the gate `.ps1` rebuild, document deps), and Plan 2's registration audit and repair: tasks 1W, 4W, G1W, G2W and 6W in [`plans/2026-11-12-registration-repair-windows.md`](plans/2026-11-12-registration-repair-windows.md). macOS ships first by the CINO's D3, *"Ship macOS first (Recommended)"* (2026-11-13), so Windows has no registration repair until then (P1 below) | [#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184) | measure `Py_GIL_DISABLED` and uv's build preference on Windows before writing code (task 1 of #184) |
+> | **Gemini CLI → Antigravity CLI:** Gemini CLI no longer accepts personal Google sign-in | [#172](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/172) | [#167](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/167): the research is done, and its decisions are on [#171](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/171) (confirmed 2026-12-23): `agy` replaces Gemini CLI on new installs |
+> | **Python 3.14 on Windows:** #179's Windows halves (the CSA Python resolver, the gate `.ps1` rebuild, document deps), and Plan 2's registration audit and repair: tasks 1W, 4W, G1W, G2W and 6W in [`plans/2026-11-12-registration-repair-windows.md`](plans/2026-11-12-registration-repair-windows.md). macOS ships first by the CINO's D3, *"Ship macOS first (Recommended)"* (2026-11-13), so Windows has no registration repair until then (P1 below) | [#184](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/184) | first the `pymupdf` pin from its 2026-11-11 comment (item 1 of #220's Windows list), then measure `Py_GIL_DISABLED` and uv's build preference on Windows before writing code (task 1 of #184) |
 > | **Everything that needs a Mac** | [#119](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/119) | read its latest comment first |
 >
 > Before starting, run `git pull`, `gh issue list` and `gh pr list`: a handoff is a snapshot, and
