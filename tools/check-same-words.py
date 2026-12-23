@@ -44,7 +44,7 @@ MAC, WIN = "macOS", "Windows"
 PACKAGES = "Homebrew and winget install, detect and explain things differently"
 DIFFERENT = {
     "check_running_tools": "Windows says it will stop and ask if a server has to be reinstalled, since a running client holds its files open; macOS asks for a restart afterwards",
-    "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks the rows of six scripts' plans, not yet the work-tools ones",
+    "preflight": "the plan names each platform's own package managers; check-plan-covers-steps.py checks the rows of all eight scripts' plans",
     "install_node": PACKAGES,
     "install_uv": PACKAGES,
     "install_python": "Windows also has to reject Microsoft Store stubs and fall back to winget",

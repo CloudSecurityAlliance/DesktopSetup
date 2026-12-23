@@ -29,7 +29,7 @@ upcoming.
 | The closing instructions are one ordered list, not five styles across 200 lines | [#110](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/110) — the `CSA_TODO_FILE` ledger; ten records from five sources render as seven items |
 | A person can say which version they ran | [#113](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/113) — every script carries a UTC version, it reaches the debug log, and CI refuses a changed script that did not bump it |
 | The debug log describes the machine, not just the commands | [#96](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/96), [#121](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/121) — screen output is logged, a state snapshot is taken, and base64 blobs are replaced by a hash and a size |
-| The plan names every step that will run | [#80](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/80) — `tools/check-plan-covers-steps.py`, across all six entry points |
+| The plan names every step that will run | [#80](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/80) — `tools/check-plan-covers-steps.py`, across all eight entry points, the work tools' included since [#229](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/229) |
 | The guards are themselves checked | Eleven checkers in `tools/`, **all eleven** carrying a self-test that breaks their own rule on purpose; ten test files in `tests/` (nine Python, one Pester); exit **77** for "could not run here", counted apart from passes. Every allowlist in `tools/` now reports its own stale entries |
 
 That last row is the one that compounds. Each checker exists because a specific mistake shipped,
