@@ -692,9 +692,12 @@ Worth knowing individually:
   case. **A change made through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
   entries without naming the list on that line.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
-  agreed to, across all eight entry points. The work tools' app sets have no row per app to
-  name: for those steps the plan must read the step's own list, and each install by a literal
-  label (macOS's Git and GitHub CLI, Windows' Wrangler) needs its row (#229). It imports `EQUIV` from `check-parity.py` so the two
+  agreed to, across all eight entry points; a script in `scripts/` with a main and a plan that
+  it doesn't list is reported. The work tools' app sets have no row per app to name: for those
+  steps the plan's own loop over the step's list must print a row, in an arm for every kind
+  the step installs (macOS's developer list holds casks, formulae and npm tools), and each
+  install by a literal label (macOS's Git and GitHub CLI, Windows' Wrangler) needs its row
+  (#229). Commented-out rows and calls don't count; PowerShell names match in any case. It imports `EQUIV` from `check-parity.py` so the two
   cannot disagree about what counts as a counterpart. `--rev <ref>` audits a historical commit;
   before #76 it reports nine findings, six of them the defect found by hand three weeks later.
   **It checks presence only** and says so — it cannot tell you a row's wording is still true.

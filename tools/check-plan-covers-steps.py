@@ -174,8 +174,9 @@ LIST_STEPS: dict[str, dict[str, list[str]]] = {
 # single quotes or none. PowerShell's command names match in any letter case.
 _LITERAL_ARG = r"""\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)]+))"""
 LITERAL_INSTALL = {
-    ".sh": r"^\s*(?:install_formula|install_cask|install_npm_package)" + _LITERAL_ARG,
-    ".ps1": r"(?i)^\s*(?:Install-WingetPackage|Install-NpmPackage)" + _LITERAL_ARG,
+    ".sh": r"(?:^|[;&|{(]|\bthen|\bdo|\belse)\s*(?:install_formula|install_cask|install_npm_package)"
+           + _LITERAL_ARG,
+    ".ps1": r"(?i)(?:^|[;&|{(])\s*(?:Install-WingetPackage|Install-NpmPackage)" + _LITERAL_ARG,
 }
 
 # The row a list step's plan prints inside its loop over the list: a label from a variable.
@@ -199,12 +200,58 @@ def list_loop(body: str, name: str, suffix: str) -> str | None:
         m = head.match(line)
         if not m:
             continue
+        if (suffix == ".sh" and re.search(r"\bdone\b", line)) or (
+            suffix == ".ps1" and "{" in line and line.count("{") == line.count("}")
+        ):
+            return line   # the whole loop is on its header's line
         indent = m.group(1)
         for j in range(i + 1, len(lines)):
-            if lines[j].startswith(indent + close) and not lines[j][len(indent)].isspace():
+            if lines[j].startswith(indent + close):
                 return "\n".join(lines[i : j + 1])
-        return "\n".join(lines[i:])
+        return None       # never closed at its own indentation: not a loop this can read
     return None
+
+
+def strip_comments(text: str, suffix: str) -> str:
+    """The text without its comments: from a `#` that starts a word outside quotes to the end of
+    its line. A commented-out row or call is not a row or a call. Line by line, so a PowerShell
+    here-string or block comment is read as code."""
+    esc = "`" if suffix == ".ps1" else "\\"
+    out = []
+    for line in text.splitlines():
+        quote, i, cut = "", 0, len(line)
+        while i < len(line):
+            c = line[i]
+            if quote == '"' and c == esc:
+                i += 2
+                continue
+            if quote:
+                if c == quote:
+                    quote = ""
+            elif c in "'\"":
+                quote = c
+            elif c == "#" and (i == 0 or line[i - 1].isspace()):
+                cut = i
+                break
+            i += 1
+        out.append(line[:cut])
+    return "\n".join(out)
+
+
+def case_arms(loop: str) -> dict[str, str]:
+    """A bash loop's `case` arms: each pattern (`cask`, `npm`, ...) and its text up to `;;`."""
+    arms: dict[str, str] = {}
+    lines = loop.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^\s*([A-Za-z0-9_|-]+)\)", line)
+        if not m:
+            continue
+        j = i
+        while j < len(lines) and ";;" not in lines[j]:
+            j += 1
+        for pattern in m.group(1).split("|"):
+            arms[pattern] = "\n".join(lines[i : j + 1])
+    return arms
 
 # For the one exemption that is really "previewed differently", say what must be present.
 PREVIEW_CALL = {
@@ -228,6 +275,12 @@ SCRIPTS = {
     "scripts/macos-work-tools.sh": ("main() {", "preflight() {"),
     "scripts/windows-work-tools.ps1": ("function Main {", "function Show-Preflight"),
 }
+
+
+def openers(path: str) -> tuple[str, str]:
+    """Where a script's main and plan start: SCRIPTS's entry, or the usual ones for its language."""
+    return SCRIPTS.get(path) or (("main() {", "preflight() {") if path.endswith(".sh")
+                                 else ("function Main {", "function Show-Preflight"))
 
 
 def _read(path: str, rev: str | None) -> str:
@@ -255,19 +308,23 @@ def _span(lines: list[str], opener: str) -> tuple[int, int]:
 
 def steps_in_main(text: str, path: str) -> list[str]:
     lines = text.splitlines()
-    start, end = _span(lines, SCRIPTS[path][0])
+    start, end = _span(lines, openers(path)[0])
     body = lines[start + 1 : end]
     if path.endswith(".ps1"):
         # A bare `Verb-Noun` on its own line is a call. Anything with arguments, a pipe or an
-        # assignment is not a step in this sense.
-        return [l.strip() for l in body if re.fullmatch(r"\s*[A-Z][A-Za-z]+-[A-Za-z0-9]+\s*", l)]
+        # assignment is not a step in this sense. PowerShell names match in any letter case, so
+        # `install-dev` is Install-Dev: each is reported as the maps spell it.
+        known = {n.lower(): n for n in [*EQUIV.values(), *PLAN_LABEL, *PLAN_EXEMPT, *LIST_STEPS,
+                                         *PLAN_LABEL_EXTRA]}
+        return [known.get(l.strip().lower(), l.strip()) for l in body
+                if re.fullmatch(r"(?i)\s*[a-z][a-z]+-[a-z0-9]+\s*", l)]
     defined = set(re.findall(r"^([a-z_][a-z0-9_]*)\(\)", text, re.M))
     return [l.strip() for l in body if l.strip() in defined]
 
 
 def plan_body(text: str, path: str) -> str:
     lines = text.splitlines()
-    start, end = _span(lines, SCRIPTS[path][1])
+    start, end = _span(lines, openers(path)[1])
     return "\n".join(lines[start : end + 1])
 
 
@@ -278,7 +335,7 @@ def plan_has(body: str, label: str) -> bool:
     The trailing-character requirement is what stops `Git` from being satisfied by
     `GitHub CLI ........`, which is a real pair in these files.
     """
-    if re.search(r'plan_line\s+"' + re.escape(label) + '"', body):
+    if re.search(r"""plan_line\s+(["'])""" + re.escape(label) + r"\1", body):
         return True
     for m in re.finditer(r'"\s{2}' + re.escape(label) + r"(?=[ .:\"])", body):
         # A dotted row ("  Homebrew on PATH .. add") is labelled by everything before its dots, so
@@ -294,6 +351,9 @@ def function_body(text: str, name: str, path: str) -> str:
     """The body of the script's own function `name`, or "" when the file doesn't define it."""
     opener = f"function {name} " if path.endswith(".ps1") else f"{name}() {{"
     lines = text.splitlines()
+    if path.endswith(".ps1"):   # defined in any letter case
+        found = next((l for l in lines if l.lower().startswith(opener.lower())), None)
+        opener = found[: len(opener)] if found else opener
     if not any(l.startswith(opener) for l in lines):
         return ""
     start, end = _span(lines, opener)
@@ -307,15 +367,15 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
     names = LIST_STEPS[key].get(suffix)
     if names is None:
         return [f"{path}: {step} installs a list, and LIST_STEPS doesn't name it for {suffix}"]
-    own = function_body(text, step, path)
-    if not own:
+    own = strip_comments(function_body(text, step, path), suffix)
+    if not own.strip():
         return [f"{path}: {step} runs in main() but this file doesn't define it"]
+    body = strip_comments(body, suffix)
     problems = []
-    flags = re.I if suffix == ".ps1" else 0   # PowerShell's variables match in any letter case
     for name in names:
-        word = re.escape(name) + r"(?![A-Za-z0-9_])"
-        if not re.search(word, own, flags):
-            problems.append(f"{path}: {step} doesn't read {name}, so LIST_STEPS is out of date")
+        installs = list_loop(own, name, suffix)
+        if installs is None:
+            problems.append(f"{path}: {step} doesn't loop over {name}, so LIST_STEPS is out of date")
             continue
         loop = list_loop(body, name, suffix)
         if loop is None or not re.search(LIST_ROW[suffix], loop):
@@ -323,6 +383,16 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
                 f"{path}: {step} installs {name}, and the plan doesn't print a row for each of its "
                 f"entries - the user agreed to a list that does not mention those apps"
             )
+            continue
+        # A list of several kinds (macOS's CSA_DEV_TOOLS: cask, formula, npm) is installed by a
+        # `case`; the plan must print a row in an arm for every kind the step installs.
+        plan_arms = case_arms(loop)
+        for kind in case_arms(installs):
+            if not re.search(LIST_ROW[suffix], plan_arms.get(kind, "")):
+                problems.append(
+                    f"{path}: {step} installs {name}'s {kind} entries, and the plan prints no row "
+                    f"for them - the user agreed to a list that does not mention those apps"
+                )
     for groups in re.findall(LITERAL_INSTALL[suffix], own, re.M):
         label = next(g for g in groups if g)
         if not plan_has(body, label):
@@ -356,7 +426,7 @@ def audit(path: str, rev: str | None) -> tuple[list[str], set[str]]:
 
 def audit_text(text: str, path: str, rev: str | None) -> tuple[list[str], set[str]]:
     steps = steps_in_main(text, path)
-    body = plan_body(text, path)
+    body = strip_comments(plan_body(text, path), ".sh" if path.endswith(".sh") else ".ps1")
     problems: list[str] = []
     seen: set[str] = set()
 
@@ -368,7 +438,7 @@ def audit_text(text: str, path: str, rev: str | None) -> tuple[list[str], set[st
             continue
         if key in LIST_STEPS:
             found = list_step_problems(text, path, step, key, body)
-            if rev and any("LIST_STEPS is out of date" in f for f in found):
+            if rev and any("LIST_STEPS is out of date" in f for f in found):  # no loop over it then
                 # Under --rev, LIST_STEPS is today's: at that commit the step installed apps one by
                 # one (before #198 made each set one list), so its rows can't be checked this way.
                 print(f"  note (--rev, so this is about today's list, not that commit): {path}: "
@@ -517,6 +587,45 @@ def self_test() -> None:
                              no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"))
     assert len(got) == 1 and 'no "Wrangler" row' in got[0], got
 
+    # Round 2 on #229 item 7. A one-line loop doesn't run on into the next loop.
+    one_line = ('function Show-Preflight {\n    foreach ($app in $CoreApps) { }\n'
+                '    foreach ($app in $DevWingetApps) {\n        Write-Host "  $($app.Label) .... x"\n    }\n}\n')
+    core = "function Install-Core {\n    foreach ($app in $CoreApps) { Install-WingetPackage $app.Label $app.Id }\n}\n"
+    got = list_step_problems(core + one_line, "scripts/windows-work-tools.ps1", "Install-Core",
+                             "install_core", one_line)
+    assert len(got) == 1 and "doesn't print a row" in got[0], got
+    # A comment naming the list is not a loop over it.
+    moved = ("function Install-Core {\n    # migrated from $CoreApps\n"
+             "    foreach ($app in $DevWingetApps) { Install-WingetPackage $app.Label $app.Id }\n}\n")
+    got = list_step_problems(moved + one_line, "scripts/windows-work-tools.ps1", "Install-Core",
+                             "install_core", one_line)
+    assert len(got) == 1 and "LIST_STEPS is out of date" in got[0], got
+    # A commented-out row is no row; plan_line in single quotes is a row.
+    assert not plan_has(strip_comments('  : # plan_line "Homebrew" "install"', ".sh"), "Homebrew")
+    assert plan_has("  plan_line 'Git' 'install'", "Git")
+    assert strip_comments('echo "a # b" # c', ".sh") == 'echo "a # b" ', strip_comments('echo "a # b" # c', ".sh")
+    assert strip_comments('echo "${#x[@]}"', ".sh") == 'echo "${#x[@]}"'
+    # An install after `;` is an install.
+    chained = sh_steps.replace('  install_formula \"Git\" \"git\"\n', '  install_formula \"Git\" \"git\"; install_formula jq jq\n')
+    got = list_step_problems(chained + good_plan, "scripts/macos-work-tools.sh", "install_core",
+                             "install_core", good_plan)
+    assert len(got) == 1 and 'no "jq" row' in got[0], got
+    # Every kind the step installs needs a row in the plan: no npm arm, no Wrangler row.
+    dev = ('install_dev() {\n  for entry in "${CSA_DEV_TOOLS[@]}"; do\n    case "$kind" in\n'
+           '      cask)    install_cask "$label" "$package" "$probe" ;;\n'
+           '      npm)     install_npm_package "$label" "$package" "$probe" ;;\n    esac\n  done\n}\n')
+    dev_plan = ('preflight() {\n  for entry in "${CSA_DEV_TOOLS[@]}"; do\n    case "$kind" in\n'
+                '      cask)\n        plan_line "$label" "install via Homebrew" ;;\n'
+                '      npm)\n        plan_line "$label" "install via npm" ;;\n    esac\n  done\n}\n')
+    assert list_step_problems(dev + dev_plan, "scripts/macos-work-tools.sh", "install_dev",
+                              "install_dev", dev_plan) == []
+    no_npm = dev_plan.replace('      npm)\n        plan_line "$label" "install via npm" ;;\n', "")
+    got = list_step_problems(dev + no_npm, "scripts/macos-work-tools.sh", "install_dev",
+                             "install_dev", no_npm)
+    assert len(got) == 1 and "npm entries" in got[0], got
+    # A PowerShell step in another letter case is the same step.
+    assert steps_in_main("function Main {\n    install-dev\n}\n", "scripts/windows-work-tools.ps1") == ["Install-Dev"]
+
     # Through the audit itself, as main() runs it: a list step's finding must reach the report.
     whole = ("install_core() {\n  for e in \"${CSA_CORE_APPS[@]}\"; do install_cask \"$l\"; done\n}\n"
              "main() {\n  install_core\n}\n"
@@ -534,6 +643,16 @@ def main(argv: list[str]) -> int:
         rev = argv[argv.index("--rev") + 1]
 
     all_problems: list[str] = []
+    if rev is None:
+        # An entry point left out of SCRIPTS is checked by nothing, and this would still pass.
+        for f in sorted((ROOT / "scripts").glob("*.sh")) + sorted((ROOT / "scripts").glob("*.ps1")):
+            rel = f.relative_to(ROOT).as_posix()
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            openers = (("main() {", "preflight() {") if f.suffix == ".sh"
+                       else ("function Main {", "function Show-Preflight"))
+            if rel not in SCRIPTS and all(any(l.startswith(o) for l in lines) for o in openers):
+                all_problems.append(f"{rel} has a main and a plan, and SCRIPTS doesn't list it - "
+                                    f"nothing checks that its plan names its steps")
     all_seen: set[str] = set()
     for path in SCRIPTS:
         problems, seen = audit(path, rev)
