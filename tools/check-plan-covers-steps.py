@@ -176,7 +176,8 @@ _LITERAL_ARG = r"""\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)]+))"""
 LITERAL_INSTALL = {
     ".sh": r"(?:^|[;&|{(]|\bthen|\bdo|\belse)\s*(?:install_formula|install_cask|install_npm_package)"
            + _LITERAL_ARG,
-    ".ps1": r"(?i)(?:^|[;&|{(])\s*(?:Install-WingetPackage|Install-NpmPackage)" + _LITERAL_ARG,
+    ".ps1": r"(?i)(?:^|[;&|{(])\s*(?:Install-WingetPackage|Install-NpmPackage)(?:\s+-Label(?::|\b))?"
+            + _LITERAL_ARG,
 }
 
 # The row a list step's plan prints inside its loop over the list: a label from a variable.
@@ -309,7 +310,8 @@ def _span(lines: list[str], opener: str) -> tuple[int, int]:
 def steps_in_main(text: str, path: str) -> list[str]:
     lines = text.splitlines()
     start, end = _span(lines, openers(path)[0])
-    body = lines[start + 1 : end]
+    # `Install-Dev  # developer profile` is still the call.
+    body = strip_comments("\n".join(lines[start + 1 : end]), ".sh" if path.endswith(".sh") else ".ps1").splitlines()
     if path.endswith(".ps1"):
         # A bare `Verb-Noun` on its own line is a call. Anything with arguments, a pipe or an
         # assignment is not a step in this sense. PowerShell names match in any letter case, so
@@ -386,6 +388,9 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
             continue
         # A list of several kinds (macOS's CSA_DEV_TOOLS: cask, formula, npm) is installed by a
         # `case`; the plan must print a row in an arm for every kind the step installs.
+        outside = re.sub(r"(?ms)^\s*case\b.*?^\s*esac\b", "", loop)
+        if re.search(LIST_ROW[suffix], outside):
+            continue   # the row is printed once per entry, after the case, whatever its kind
         plan_arms = case_arms(loop)
         for kind in case_arms(installs):
             if not re.search(LIST_ROW[suffix], plan_arms.get(kind, "")):
@@ -623,6 +628,19 @@ def self_test() -> None:
     got = list_step_problems(dev + no_npm, "scripts/macos-work-tools.sh", "install_dev",
                              "install_dev", no_npm)
     assert len(got) == 1 and "npm entries" in got[0], got
+    # Round 3: a row printed once after `esac` covers every kind.
+    after = ('preflight() {\n  for entry in "${CSA_DEV_TOOLS[@]}"; do\n    case "$kind" in\n'
+             '      cask) status="install via Homebrew" ;;\n      npm) status="install via npm" ;;\n'
+             '    esac\n    plan_line "$label" "$status"\n  done\n}\n')
+    assert list_step_problems(dev + after, "scripts/macos-work-tools.sh", "install_dev",
+                              "install_dev", after) == []
+    # PowerShell's named form names the label.
+    named = ps_steps.replace('Install-NpmPackage \"Wrangler\"', 'Install-NpmPackage -Label \"Wrangler\"')
+    assert list_step_problems(named + good_ps, "scripts/windows-work-tools.ps1", "Install-Dev",
+                              "install_dev", good_ps) == []
+    # A step with a trailing comment is a step.
+    assert steps_in_main("function Main {\n    Install-Dev  # developer profile\n}\n",
+                         "scripts/windows-work-tools.ps1") == ["Install-Dev"]
     # A PowerShell step in another letter case is the same step.
     assert steps_in_main("function Main {\n    install-dev\n}\n", "scripts/windows-work-tools.ps1") == ["Install-Dev"]
 
@@ -634,6 +652,13 @@ def self_test() -> None:
     broken = whole.replace('    plan_line \"$label\" \"x\"\n', "    :\n")
     got = audit_text(broken, "scripts/macos-work-tools.sh", None)[0]
     assert len(got) == 1 and "doesn't print a row" in got[0], got
+    commented = whole.replace('    plan_line \"$label\" \"x\"\n', '    : # plan_line \"$label\" \"x\"\n')
+    got = audit_text(commented, "scripts/macos-work-tools.sh", None)[0]
+    assert len(got) == 1 and "doesn't print a row" in got[0], ("a commented-out row counted", got)
+    row = ("install_node() {\n  :\n}\nmain() {\n  install_node\n}\n"
+           "preflight() {\n  : # plan_line \"Node.js\" \"install\"\n}\n")
+    got = audit_text(row, "scripts/macos-work-tools.sh", None)[0]
+    assert len(got) == 1 and 'no "Node.js" row' in got[0], ("a commented-out row counted", got)
 
 
 def main(argv: list[str]) -> int:
