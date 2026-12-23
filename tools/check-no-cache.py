@@ -35,6 +35,8 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = "raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup"
 SKIP_DIRS = ("archives/",)
+# This file: its self-test holds fetches without the header on purpose.
+SKIP_FILES = ("tools/check-no-cache.py",)
 TEXT = (".sh", ".ps1", ".py", ".md", ".txt", ".yml", ".yaml", ".json", ".psm1", ".bash")
 
 FETCHER = re.compile(r"(?i)(?<![\w-])(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?![\w-])")
@@ -49,7 +51,7 @@ def files_at(rev: str | None) -> dict[str, str]:
                            cwd=ROOT, capture_output=True, encoding="utf-8", check=True).stdout.split("\n")
     out = {}
     for name in names:
-        if not name or not name.endswith(TEXT) or name.startswith(SKIP_DIRS):
+        if not name or not name.endswith(TEXT) or name.startswith(SKIP_DIRS) or name in SKIP_FILES:
             continue
         if rev is None:
             path = ROOT / name
