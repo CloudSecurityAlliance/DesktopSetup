@@ -412,8 +412,13 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
             row = r'(?i)Write-Host\s+"\s{2}\$\(\$' + re.escape(var) + r'\.Label\)'
         elif loop is not None:
             # `IFS=: read -r dev_label kind ...` and a row printing "$label" repeats another app.
-            read = re.search(r"\bread\s+(?:-r\s+)?([A-Za-z_]\w*)", loop)
-            if read:
+            read = re.search(r"\bread\s+(?:-r\s+)?([A-Za-z_]\w*)[^\n]*", loop)
+            var = re.match(r"\s*for\s+(\w+)", loop).group(1)
+            if read and "<<<" in read.group(0) and not re.search(
+                r'<<<\s*"?\$\{?' + re.escape(var) + r'\b', read.group(0)
+            ):
+                row = r"(?!)"   # `read` parses another variable than this loop's entry: no row is this loop's
+            elif read:
                 row = r'plan_line\s+"\$\{?' + re.escape(read.group(1)) + r'\b'
         if loop is None or not re.search(row, loop):
             problems.append(
@@ -722,6 +727,15 @@ def self_test() -> None:
     main_plan = "main() {\n  install_x\n}\npreflight() {\n  :\n}\n"
     assert unlisted({"scripts/macos-new.sh": main_plan}) and not unlisted({"scripts/macos-work-tools.sh": main_plan})
     assert not unlisted({"scripts/macos-lib.sh": "helper() {\n  :\n}\n"})
+    # Round 6: a loop whose `read` parses another loop's entry prints no row of its own.
+    stale_src = ('preflight() {\n  for dev_entry in "${CSA_CORE_APPS[@]}"; do\n'
+                 '    IFS=: read -r label cask app <<< "$entry"\n    plan_line "$label" "x"\n  done\n}\n')
+    got = list_step_problems(sh_steps + stale_src, "scripts/macos-work-tools.sh", "install_core",
+                             "install_core", stale_src + '  plan_line "Git" "y"\n')
+    assert any("doesn't print a row" in g for g in got), got
+    fresh_src = stale_src.replace('<<< "$entry"', '<<< "$dev_entry"')
+    assert list_step_problems(sh_steps + fresh_src, "scripts/macos-work-tools.sh", "install_core",
+                              "install_core", fresh_src + '  plan_line "Git" "y"\n') == []
     # A step with a trailing comment is a step.
     assert steps_in_main("function Main {\n    Install-Dev  # developer profile\n}\n",
                          "scripts/windows-work-tools.ps1") == ["Install-Dev"]
