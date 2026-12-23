@@ -18,7 +18,8 @@ string or a line of Markdown: a command shown to a person is copied as shown.
 
 WHAT IT DOES NOT SEE. A fetch whose URL reaches it through a variable that no file assigns
 literally, or through a function argument; a fetcher reached by another name; a command YAML
-folds together from several lines (`run: >-`). It reads lines,
+folds together from several lines (`run: >-`), or a PowerShell backtick continuation inside a
+workflow's `run:` block. It reads lines,
 not a grammar. `archives/` is skipped: those retired scripts' commands point at paths `main` no
 longer serves, so a header would make nothing fresher.
 
@@ -184,7 +185,10 @@ def stages(line: str) -> list[str]:
 # -Headers $headers in PowerShell, h='Cache-Control: no-cache' passed as -H "$h" in bash.
 HEADER_VAR = re.compile(r"""(?i)\$(\w+)\s*=\s*@\{[^}]*?['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
 HEADER_STR = re.compile(r"""(?i)(?:^|[\s;(])([A-Za-z_]\w*)=["']Cache-Control:\s*no-cache""")
-PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H|--header)\s+["']?\$\{?(\w+)""")
+PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H|--header)(?:\s+|=)["']?\$\{?(\w+)""")
+# Every assignment of a name, to tell one that always holds the header from one reassigned.
+ANY_HASH = re.compile(r"(?i)\$(\w+)\s*=\s*@\{")
+ANY_STR = re.compile(r"""(?:^|[\s;(])([A-Za-z_]\w*)=["']""")
 PRINTF_FETCH = re.compile(FETCHER.pattern + r".*%s")
 
 
@@ -204,7 +208,11 @@ def audit(files: dict[str, str]) -> list[str]:
         var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
         # Comments stripped first: a commented-out entry isn't in the hashtable.
         bare = "\n".join(code_part(x) for x in text.replace("\r\n", "\n").split("\n"))
-        held = {h.lower() for h in HEADER_VAR.findall(bare) + HEADER_STR.findall(bare)}
+        # Held only if every assignment of the name holds the header: a later one without it
+        # replaces it (the guard doesn't follow the order).
+        holding = HEADER_VAR.findall(bare) + HEADER_STR.findall(bare)
+        assigned = ANY_HASH.findall(bare) + [n for n in ANY_STR.findall(bare) if n in holding]
+        held = {h.lower() for h in holding if assigned.count(h) == holding.count(h)}
         for n, line in commands(text, path):
             # Each stage on its own: in `curl URL | grep 'Cache-Control: no-cache'` the header is
             # grep's, and in `curl -H ... A && curl B` the first header isn't B's.
@@ -306,6 +314,14 @@ def self_test() -> None:
                            "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
     assert audit(held) == [], audit(held)
     unheld = {**ok, "y.ps1": "$headers = @{'Accept'='text/plain'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
+    assert len(audit(unheld)) == 1, audit(unheld)
+    # Reassigned without the header: the header no longer goes.
+    unheld = {**ok, "y.ps1": "$headers = @{'Cache-Control'='no-cache'}\r\n$headers = @{'Accept'='text/plain'}\r\n"
+                             "irm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
+    assert len(audit(unheld)) == 1, audit(unheld)
+    # wget's --header=VALUE form.
+    eq = {**ok, "y.sh": "h='Cache-Control: no-cache'\nwget --header=\"$h\" -qO- \"$CSA_RAW_BASE/x.sh\"\n"}
+    assert audit(eq) == [], audit(eq)
     assert len(audit(unheld)) == 1, audit(unheld)
     # A file with a NUL byte is binary; archives/ and this file are skipped.
     assert is_text(b"curl x\n") and not is_text(b"curl x\0\n")

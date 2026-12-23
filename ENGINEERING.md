@@ -697,8 +697,8 @@ Worth knowing individually:
   ([#246](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/246)). `archives/` is
   skipped; its commands point at paths `main` no longer serves. `--rev 4f215ef` reports the 26
   commands #246 fixed. It reads lines, not a grammar, so it doesn't see a URL passed through a
-  function argument or a variable no file assigns literally, or a command YAML folds together
-  from several lines (`run: >-`).
+  function argument or a variable no file assigns literally, or a command a workflow's `run:`
+  block spreads over several lines (YAML's `>-` folding, a `pwsh` backtick).
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
   agreed to, across all eight entry points; a script in `scripts/` with a main and a plan that
   it doesn't list is reported. The work tools' app sets have no row per app to name: for those
