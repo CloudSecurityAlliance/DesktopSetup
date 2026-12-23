@@ -44,7 +44,12 @@ BeforeAll {
     function Write-Success { param([string]$Message) }
     function Write-CsaLog { param($Line, $Kind) }
     function Has-Command { param([string]$Name) }
-    function Get-ToolVersion { param($Name, $Arg) }
+    function Get-ToolVersion { param([string]$Command, [string[]]$Arguments) }
+    # The stand-in takes the shipping helper's parameters, so a filter on them means what it says.
+    $realVersion = $ast.Find({ param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ToolVersion' }, $true)
+    $realParams = @($realVersion.Body.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) -join ','
+    if ($realParams -ne 'Command,Arguments') { throw "Get-ToolVersion takes ($realParams) now: update its stand-in" }
     function Test-WingetInstalled { param([string]$Id) }
     function Invoke-NativeCapture { param([scriptblock]$Command) }
     function Invoke-NativeOutput { param([scriptblock]$Command) }
@@ -170,24 +175,24 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
     It 'shows the AWS CLI''s version when aws is on PATH' {
         Mock Has-Command { $Name -eq 'aws' }
         $shown = Get-Shown { Show-Preflight }
-        $shown | Should -Contain '  AWS CLI .... installed (aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64)'
-        $shown | Should -Contain '  VS Code .... installed'
+        $shown -ccontains '  AWS CLI .... installed (aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64)' | Should -BeTrue -Because '  AWS CLI .... installed (aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64)'
+        $shown -ccontains '  VS Code .... installed' | Should -BeTrue -Because '  VS Code .... installed'
         (AwsRows $shown).Count | Should -Be 1
-        Should -Invoke Get-ToolVersion -ParameterFilter { $Name -eq 'aws' -and $Arg -eq '--version' }
+        Should -Invoke Get-ToolVersion -ParameterFilter { $Command -eq 'aws' -and ($Arguments -join ' ') -ceq '--version' }
     }
 
     It 'says only installed when aws is not on PATH yet' {
         $shown = Get-Shown { Show-Preflight }
-        $shown | Should -Contain '  AWS CLI .... installed'
+        $shown -ccontains '  AWS CLI .... installed' | Should -BeTrue -Because '  AWS CLI .... installed'
         (AwsRows $shown).Count | Should -Be 1
-        Should -Invoke Get-ToolVersion -Times 0 -ParameterFilter { $Name -eq 'aws' }
+        Should -Invoke Get-ToolVersion -Times 0 -ParameterFilter { $Command -eq 'aws' }
     }
 
     It 'says install when the AWS CLI is not installed, whatever is on PATH' {
         Mock Has-Command { $Name -eq 'aws' }
         Mock Test-WingetInstalled { $Id -ne 'Amazon.AWSCLI' }
         $shown = Get-Shown { Show-Preflight }
-        $shown | Should -Contain '  AWS CLI .... install via winget'
+        $shown -ccontains '  AWS CLI .... install via winget' | Should -BeTrue -Because '  AWS CLI .... install via winget'
         (AwsRows $shown).Count | Should -Be 1
     }
 
@@ -195,7 +200,7 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
         Mock Has-Command { $Name -eq 'aws' }
         Mock Get-ToolVersion { $null }
         $shown = Get-Shown { Show-Preflight }
-        $shown | Should -Contain '  AWS CLI .... installed'
+        $shown -ccontains '  AWS CLI .... installed' | Should -BeTrue -Because '  AWS CLI .... installed'
         (AwsRows $shown).Count | Should -Be 1
     }
 }
