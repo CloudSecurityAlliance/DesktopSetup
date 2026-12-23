@@ -172,7 +172,7 @@ LIST_STEPS: dict[str, dict[str, list[str]]] = {
 
 # An install by a literal label: its first argument has no variable in it, in double quotes,
 # single quotes or none. PowerShell's command names match in any letter case.
-_LITERAL_ARG = r"""\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)]+))"""
+_LITERAL_ARG = r"""\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)\-][^\s"'$;|&)]*))"""
 LITERAL_INSTALL = {
     ".sh": r"(?:^|[;&|{(]|\bthen|\bdo|\belse)\s*(?:install_formula|install_cask|install_npm_package)"
            + _LITERAL_ARG,
@@ -244,7 +244,7 @@ def case_arms(loop: str) -> dict[str, str]:
     arms: dict[str, str] = {}
     lines = loop.splitlines()
     for i, line in enumerate(lines):
-        m = re.match(r"^\s*([A-Za-z0-9_|-]+)\)", line)
+        m = re.match(r"^\s*([A-Za-z0-9_|*-]+)\)", line)
         if not m:
             continue
         j = i
@@ -380,7 +380,12 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
             problems.append(f"{path}: {step} doesn't loop over {name}, so LIST_STEPS is out of date")
             continue
         loop = list_loop(body, name, suffix)
-        if loop is None or not re.search(LIST_ROW[suffix], loop):
+        row = LIST_ROW[suffix]
+        if loop is not None and suffix == ".ps1":
+            # `foreach ($devApp in $DevWingetApps)` printing `$($app.Label)` repeats another app.
+            var = re.match(r"(?i)\s*foreach\s*\(\s*\$(\w+)", loop).group(1)
+            row = r'(?i)Write-Host\s+"\s{2}\$\(\$' + re.escape(var) + r'\.Label\)'
+        if loop is None or not re.search(row, loop):
             problems.append(
                 f"{path}: {step} installs {name}, and the plan doesn't print a row for each of its "
                 f"entries - the user agreed to a list that does not mention those apps"
@@ -393,7 +398,9 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
             continue   # the row is printed once per entry, after the case, whatever its kind
         plan_arms = case_arms(loop)
         for kind in case_arms(installs):
-            if not re.search(LIST_ROW[suffix], plan_arms.get(kind, "")):
+            if kind == "*":
+                continue
+            if not re.search(LIST_ROW[suffix], plan_arms.get(kind, plan_arms.get("*", ""))):
                 problems.append(
                     f"{path}: {step} installs {name}'s {kind} entries, and the plan prints no row "
                     f"for them - the user agreed to a list that does not mention those apps"
@@ -638,6 +645,23 @@ def self_test() -> None:
     named = ps_steps.replace('Install-NpmPackage \"Wrangler\"', 'Install-NpmPackage -Label \"Wrangler\"')
     assert list_step_problems(named + good_ps, "scripts/windows-work-tools.ps1", "Install-Dev",
                               "install_dev", good_ps) == []
+    got = list_step_problems(named + no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"),
+                             "scripts/windows-work-tools.ps1", "Install-Dev", "install_dev",
+                             no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"))
+    assert len(got) == 1 and 'no "Wrangler" row' in got[0], ("the named form hid an install", got)
+    # Round 4: `-Label $app.Label` is no literal label; a `*)` arm covers the remaining kinds;
+    # a row must print the loop's own variable.
+    var_named = ps_steps.replace("foreach ($app in $DevWingetApps) { }",
+                                 "foreach ($app in $DevWingetApps) { Install-WingetPackage -Label $app.Label -Id $app.Id }")
+    assert list_step_problems(var_named + good_ps, "scripts/windows-work-tools.ps1", "Install-Dev",
+                              "install_dev", good_ps) == []
+    star = dev_plan.replace("      npm)\n", "      *)\n")
+    assert list_step_problems(dev + star, "scripts/macos-work-tools.sh", "install_dev",
+                              "install_dev", star) == []
+    other_var = good_ps.replace("foreach ($app in $DevWingetApps)", "foreach ($devApp in $DevWingetApps)")
+    got = list_step_problems(ps_steps + other_var, "scripts/windows-work-tools.ps1", "Install-Dev",
+                             "install_dev", other_var)
+    assert len(got) == 1 and "doesn't print a row" in got[0], got
     # A step with a trailing comment is a step.
     assert steps_in_main("function Main {\n    Install-Dev  # developer profile\n}\n",
                          "scripts/windows-work-tools.ps1") == ["Install-Dev"]
