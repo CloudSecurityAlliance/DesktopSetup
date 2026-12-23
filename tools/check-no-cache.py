@@ -34,17 +34,17 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = "raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup"
-# The name ends at the slash: DesktopSetup-Fork is another repository.
-RAW_RE = re.compile(re.escape(RAW) + "/")
+# The name ends there: DesktopSetup-Fork is another repository.
+END = r"(?![\w.-])"
+RAW_RE = re.compile(re.escape(RAW) + END)
 SKIP_DIRS = ("archives/",)
 # This file: its self-test holds fetches without the header on purpose.
 SKIP_FILES = ("tools/check-no-cache.py",)
-TEXT = (".sh", ".ps1", ".py", ".md", ".txt", ".yml", ".yaml", ".json", ".psm1", ".bash")
 
 FETCHER = re.compile(r"(?i)(?<![\w-])(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?![\w-])")
 HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
 # NAME="...DesktopSetup..." (or unquoted) in bash, $Name = '...' in PowerShell (also in Markdown).
-ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + "/")
+ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + END)
 
 
 def files_at(rev: str | None) -> dict[str, str]:
@@ -53,17 +53,18 @@ def files_at(rev: str | None) -> dict[str, str]:
                            cwd=ROOT, capture_output=True, encoding="utf-8", check=True).stdout.split("\n")
     out = {}
     for name in names:
-        if not name or not name.endswith(TEXT) or name.startswith(SKIP_DIRS) or name in SKIP_FILES:
+        if not name or name.startswith(SKIP_DIRS) or name in SKIP_FILES:
             continue
         if rev is None:
             path = ROOT / name
-            if not path.is_file():
+            if not path.is_file() or path.is_symlink():
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
+            data = path.read_bytes()
         else:
-            text = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=ROOT, capture_output=True,
-                                  encoding="utf-8", errors="replace").stdout
-        out[name] = text
+            data = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=ROOT, capture_output=True).stdout
+        if b"\0" in data[:8192]:
+            continue   # binary
+        out[name] = data.decode("utf-8", errors="replace")
     return out
 
 
@@ -91,7 +92,12 @@ def commands(text: str, path: str = "") -> list[tuple[int, str]]:
             i += 1
             head = joined.rstrip()
             head = head[:-1] if head.endswith(("\\", "`")) else head
-            joined = head + " " + re.sub(r"^\s*#", "", lines[i])
+            nxt = lines[i]
+            if nxt.lstrip().startswith("#"):
+                # In a usage comment, the next comment line is the command's next line; in code,
+                # a comment line is only a comment, whatever it says.
+                nxt = re.sub(r"^\s*#", "", nxt) if lines[start].lstrip().startswith("#") else ""
+            joined = head + " " + nxt
         out.append((start + 1, joined))
         i += 1
     return out
@@ -105,9 +111,11 @@ def foreign_vars(text: str) -> set[str]:
     """The names this file assigns only to other URLs (a test's example.invalid): in this file
     they don't hold this repository's raw URL."""
     own, other = set(), set()
+    fold = (lambda s: s.lower())   # one PowerShell name in any case; bash files rarely mix them
     for m in ASSIGN_ANY.finditer(text):
-        (own if m.group(2).startswith(RAW + "/") else other).add(m.group(1))
-    return other - own
+        (own if RAW_RE.match(m.group(2)) else other).add(m.group(1))
+    own_folded = {fold(o) for o in own}
+    return {o for o in other if fold(o) not in own_folded}
 
 
 def code_part(line: str) -> str:
@@ -137,17 +145,23 @@ def audit(files: dict[str, str]) -> list[str]:
     all_names = raw_vars(files)
     problems = []
     for path, text in files.items():
-        names = all_names - foreign_vars(text)
         flags = re.I if path.endswith((".ps1", ".psm1", ".md")) else 0   # PowerShell ignores case
+        fold = (lambda s: s.lower()) if flags else (lambda s: s)
+        foreign = {fold(f) for f in foreign_vars(text)}
+        names = {v for v in all_names if fold(v) not in foreign}
         var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
         for n, line in commands(text, path):
-            if not FETCHER.search(line):
-                continue
-            if not RAW_RE.search(line) and not (var and var.search(line)):
-                continue
-            if not HEADER.search(code_part(line)):
-                problems.append(f"{path}:{n}: fetches this repository's files without "
-                                f"Cache-Control: no-cache: {line.strip()[:140]}")
+            # Each pipeline stage on its own: `curl URL | grep 'Cache-Control: no-cache'` sends
+            # no header. The header comes before a fetch's own pipe in every form used here.
+            for stage in code_part(line).split("|"):
+                if not FETCHER.search(stage):
+                    continue
+                if not RAW_RE.search(stage) and not (var and var.search(stage)):
+                    continue
+                if not HEADER.search(stage):
+                    problems.append(f"{path}:{n}: fetches this repository's files without "
+                                    f"Cache-Control: no-cache: {line.strip()[:140]}")
+                    break
     return problems
 
 
@@ -163,7 +177,7 @@ def self_test() -> None:
                  "Invoke-WebRequest -Uri \"$CsaRawBase/z.py\" -Headers @{ 'Cache-Control' = 'no-cache' } -OutFile f\r\n",
         "c.md": f"Fetched from `{url}`, the address in a sentence, with no fetcher.\n"
                 "curl -fsSL https://raw.githubusercontent.com/SomeoneElse/Repo/HEAD/x.sh\n",
-        "d.txt": f"#      curl -fsSL -H 'Cache-Control: no-cache' {url} \\\n#      | grep x\n",
+        "d.txt": f"#      curl -fsSL {url} \\\n#      -H 'Cache-Control: no-cache' | grep x\n",
     }
     got = audit(ok)
     assert got == [], got
@@ -202,6 +216,21 @@ def self_test() -> None:
     assert len(audit(bare)) == 1, audit(bare)
     lower = {**ok, "y.ps1": 'irm "$csarawbase/README.md"\r\n'}
     assert len(audit(lower)) == 1, audit(lower)
+    # A commented-out header line inside a code hashtable isn't sent.
+    hushed = {**ok, "y.ps1": "irm $CsaRawBase/x.ps1 -Headers @{\r\n# 'Cache-Control'='no-cache'\r\n} | iex\r\n"}
+    assert len(audit(hushed)) == 1, audit(hushed)
+    # The header in a later pipeline stage is grep's, not curl's.
+    piped = {**ok, "y.sh": 'curl -sI "$CSA_RAW_BASE/x.sh" | grep -i \'Cache-Control: no-cache\'\n'}
+    assert len(audit(piped)) == 1, audit(piped)
+    # An assignment that ends at the repository's name.
+    short = {**ok, "y.sh": f'repo="https://{RAW}"\ncurl -fsSL "$repo/HEAD/README.md"\n'}
+    assert len(audit(short)) == 1, audit(short)
+    # The address in a trailing comment isn't fetched.
+    aside = {**ok, "y.sh": f"curl -fsSL https://example.org/list # fallback: https://{RAW}/HEAD/README.md\n"}
+    assert audit(aside) == [], audit(aside)
+    # A PowerShell file's own assignment of the name, in another case, wins.
+    mine = {**ok, "y.ps1": "$csarawbase = 'https://example.org/list'\r\nirm $csarawbase\r\n"}
+    assert audit(mine) == [], audit(mine)
     # Another repository whose name starts the same is not this one.
     fork = {**ok, "y.sh": f"curl -fsSL https://{RAW}-Fork/HEAD/README.md\n"}
     assert audit(fork) == [], audit(fork)
