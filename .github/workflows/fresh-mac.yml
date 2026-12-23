@@ -113,7 +113,9 @@ jobs:
           snap > "$RUNNER_TEMP/after"
           echo "--- what the run changed"
           diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" || true
-          [ -f ~/.zprofile ] && { echo "--- ~/.zprofile"; cat ~/.zprofile; }
+          # An `if`, not `[ -f ] && ...`: with no ~/.zprofile that would be the step's last status,
+          # and fail a run that went right (the first real run did, #250).
+          if [ -f ~/.zprofile ]; then echo "--- ~/.zprofile"; cat ~/.zprofile; fi
 
       - name: A new terminal finds Homebrew
         run: |
