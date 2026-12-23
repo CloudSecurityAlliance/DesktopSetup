@@ -62,6 +62,8 @@ jobs:
       SCRIPT: ${{ matrix.script }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # nothing the installer runs can use the job's token
 
       - name: The runner as found
         run: |
@@ -80,6 +82,7 @@ jobs:
             sudo rm -rf /opt/homebrew
           fi
           sudo rm -f /etc/paths.d/homebrew
+          sudo sed -i '' -E '/\/opt\/homebrew/d' /etc/paths
           # Every line that puts Homebrew on PATH, in the files a login shell reads.
           for f in /etc/zprofile /etc/zshrc /etc/profile /etc/bashrc; do
             [ -f "$f" ] && sudo sed -i '' -E '/brew shellenv|\/opt\/homebrew/d' "$f"
@@ -91,10 +94,14 @@ jobs:
 
       - name: A new terminal can't find brew before the run
         run: |
-          found="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
-            /bin/zsh -l -i -c 'command -v brew' 2>/dev/null </dev/null || true)"
-          if [ -n "$found" ]; then
-            echo "::error::a new terminal still finds brew ($found), so this job would prove nothing"
+          # Marked lines, so whatever a startup file prints can't be read as the answer.
+          probe="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"; print -r -- "CSA_PATH=$PATH"' 2>/dev/null </dev/null || true)"
+          found="$(printf '%s\n' "$probe" | sed -n 's/^CSA_BREW=//p')"
+          path="$(printf '%s\n' "$probe" | sed -n 's/^CSA_PATH=//p')"
+          echo "a new terminal's PATH: $path"
+          if [ -n "$found" ] || [[ ":$path:" == *":/opt/homebrew/bin:"* ]]; then
+            echo "::error::a new terminal still has Homebrew (brew: '${found}'), so this job would prove nothing"
             exit 1
           fi
           if [ "$SCENARIO" = unlinked ] && [ ! -x /opt/homebrew/bin/brew ]; then
@@ -106,7 +113,8 @@ jobs:
       - name: Run the installer from a user's terminal, unattended
         run: |
           snap() { for f in ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc; do
-                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done; ls /etc/paths.d/; }
+                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done
+                 shasum /etc/paths /etc/paths.d/* 2>/dev/null; }
           snap > "$RUNNER_TEMP/before"
           env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color NONINTERACTIVE=1 \
             /bin/zsh -l -c '(s="$(cat "$1")" && bash -c "$s")' zsh "$GITHUB_WORKSPACE/scripts/$SCRIPT" </dev/null
@@ -120,7 +128,7 @@ jobs:
       - name: A new terminal finds Homebrew
         run: |
           found="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
-            /bin/zsh -l -i -c 'command -v brew' 2>/dev/null </dev/null || true)"
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"' 2>/dev/null </dev/null | sed -n 's/^CSA_BREW=//p' || true)"
           if [ "$found" != /opt/homebrew/bin/brew ]; then
             echo "::error::a new terminal finds '${found:-nothing}', not /opt/homebrew/bin/brew"
             exit 1
@@ -134,7 +142,8 @@ jobs:
       - name: A second run changes no startup file
         run: |
           snap() { for f in ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc; do
-                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done; ls /etc/paths.d/; }
+                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done
+                 shasum /etc/paths /etc/paths.d/* 2>/dev/null; }
           snap > "$RUNNER_TEMP/first"
           env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color NONINTERACTIVE=1 \
             /bin/zsh -l -c '(s="$(cat "$1")" && bash -c "$s")' zsh "$GITHUB_WORKSPACE/scripts/$SCRIPT" </dev/null
