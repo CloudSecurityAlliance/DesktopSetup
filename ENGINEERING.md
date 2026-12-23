@@ -659,8 +659,8 @@ Worth knowing individually:
   It compares words, not quoting or pairing: a copyable command that loses its quotes on one side
   still passes, and so do two instructions swapped between their commands. A print redirected with a
   numbered stream (`2>/dev/null`) and a here-string written to a file are reported rather than
-  skipped. `preflight` is exempt as a whole; check-plan-covers-steps.py checks its rows in six
-  scripts, not yet in the two work-tools ones ([#229](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/229)). A
+  skipped. `preflight` is exempt as a whole; check-plan-covers-steps.py checks its rows in all
+  eight scripts ([#229](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/229)). A
   label held in a PowerShell table (`Label = "…"`) and printed by a loop is not read, nor is
   text inside a PowerShell `$( … )` subexpression or a string continued with `+` on the next line.
   A heredoc written to a file is skipped; one that is printed is reported as unreadable.
@@ -692,7 +692,9 @@ Worth knowing individually:
   case. **A change made through another name is not seen:** `foreach ($app in $CoreApps) { $app.Id = … }` changes the list's
   entries without naming the list on that line.
 - **`check-plan-covers-steps.py`** — every step `main()` runs must be named in the plan the user
-  agreed to, across all six entry points. It imports `EQUIV` from `check-parity.py` so the two
+  agreed to, across all eight entry points. The work tools' app sets have no row per app to
+  name: for those steps the plan must read the step's own list, and each install by a literal
+  label (macOS's Git and GitHub CLI, Windows' Wrangler) needs its row (#229). It imports `EQUIV` from `check-parity.py` so the two
   cannot disagree about what counts as a counterpart. `--rev <ref>` audits a historical commit;
   before #76 it reports nine findings, six of them the defect found by hand three weeks later.
   **It checks presence only** and says so — it cannot tell you a row's wording is still true.
