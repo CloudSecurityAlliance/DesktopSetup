@@ -1,0 +1,173 @@
+name: fresh-mac
+
+# The macOS installers run for real, end to end, on a Mac that looks like a user's (#250).
+# A GitHub macOS runner is a throwaway VM, so it can be made into the two Macs #247 was about:
+#
+#   no-homebrew  Homebrew uninstalled, and nothing left that puts it on PATH: a new Mac.
+#   unlinked     Homebrew installed, but nothing puts it on PATH for a new terminal: a Mac set up
+#                before Homebrew's installer started adding /etc/paths.d/homebrew (mid-2025).
+#
+# Each job runs one installer unattended from a user's terminal: a zsh login shell started with
+# `env -i`, so nothing of the runner's environment (its PATH, GITHUB_TOKEN) reaches it. It then
+# checks three things: a new terminal finds /opt/homebrew/bin/brew, the installer exits 0, and a
+# second run changes no shell startup file.
+#
+# The installers fetch a few of their companions from main (CSA_RAW_BASE), so those parts test
+# main's copy, not the PR's. Merges don't wait for this workflow (#220's local gate). A failure
+# after a merge gets an issue.
+
+on:
+  pull_request:
+    paths:
+      - scripts/macos-work-tools.sh
+      - scripts/macos-ai-tools.sh
+      - .github/workflows/fresh-mac.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/macos-work-tools.sh
+      - scripts/macos-ai-tools.sh
+      - .github/workflows/fresh-mac.yml
+  schedule:
+    - cron: "41 7 * * 1"   # Mondays, 07:41 UTC: Homebrew's installer changes with no change here
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fresh-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: ${{ matrix.script }} on a Mac with ${{ matrix.mac }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # One Mac at a time: GitHub's arm64 macOS pool is often short, and two jobs asking at once
+      # were both left without a runner (cancelled after 15 minutes, no step run) twice.
+      max-parallel: 1
+      matrix:
+        include:
+          - mac: no Homebrew
+            scenario: no-homebrew
+            script: macos-work-tools.sh
+          - mac: a Homebrew new terminals can't find
+            scenario: unlinked
+            script: macos-ai-tools.sh
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      SCRIPT: ${{ matrix.script }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # nothing the installer runs can use the job's token
+
+      - name: The runner as found
+        run: |
+          sw_vers; uname -m
+          echo "login shell: $(dscl . -read "/Users/$USER" UserShell | awk '{print $2}')"
+          ls -l /etc/paths.d/ || true
+          for f in /etc/zprofile /etc/zshrc /etc/profile /etc/bashrc ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc; do
+            [ -f "$f" ] && grep -Hn -E 'brew|homebrew' "$f" || true
+          done
+
+      - name: Make it the Mac this job is about
+        run: |
+          if [ "$SCENARIO" = no-homebrew ]; then
+            curl -fsSL -o "$RUNNER_TEMP/uninstall.sh" https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh
+            NONINTERACTIVE=1 /bin/bash "$RUNNER_TEMP/uninstall.sh" --force >/dev/null
+            sudo rm -rf /opt/homebrew
+          fi
+          sudo rm -f /etc/paths.d/homebrew
+          sudo sed -i '' -E '/\/opt\/homebrew/d' /etc/paths
+          # Every line that puts Homebrew on PATH, in the files a login shell reads.
+          for f in /etc/zprofile /etc/zshrc /etc/profile /etc/bashrc; do
+            [ -f "$f" ] && sudo sed -i '' -E '/brew shellenv|\/opt\/homebrew/d' "$f"
+          done
+          for f in ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc; do
+            [ -f "$f" ] && sed -i '' -E '/brew shellenv|\/opt\/homebrew/d' "$f"
+          done
+          ls -l /opt/homebrew/bin/brew 2>/dev/null || echo "no /opt/homebrew/bin/brew"
+
+      - name: A new terminal can't find brew before the run
+        run: |
+          # Marked lines, so whatever a startup file prints can't be read as the answer.
+          probe="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"; print -r -- "CSA_PATH=$PATH"; print -r -- "CSA_ZDOTDIR=${ZDOTDIR:-}"' 2>/dev/null </dev/null || true)"
+          found="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_BREW=//p')"
+          path="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_PATH=//p')"
+          zdotdir="$(printf '%s\n' "$probe" | sed -n 's/.*CSA_ZDOTDIR=//p')"
+          # The snapshots hash ~/.z*: a ZDOTDIR elsewhere would put zsh's startup files out of their sight.
+          if [ -n "$zdotdir" ] && [ "$zdotdir" != "$HOME" ]; then
+            echo "::error::a new terminal reads its startup files from ZDOTDIR=$zdotdir, which this job doesn't snapshot"
+            exit 1
+          fi
+          if [ -z "$path" ]; then
+            echo "::error::the new terminal didn't answer, so nothing was measured: $probe"
+            exit 1
+          fi
+          echo "a new terminal's PATH: $path"
+          if [ -n "$found" ] || [[ ":$path:" == *":/opt/homebrew/bin:"* ]]; then
+            echo "::error::a new terminal still has Homebrew (brew: '${found}'), so this job would prove nothing"
+            exit 1
+          fi
+          if [ "$SCENARIO" = unlinked ] && [ ! -x /opt/homebrew/bin/brew ]; then
+            echo "::error::the unlinked Mac needs Homebrew installed at /opt/homebrew"
+            exit 1
+          fi
+          echo "no brew in a new terminal"
+
+      - name: Run the installer from a user's terminal, unattended
+        run: |
+          snap() { for f in ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc \
+                            /etc/zshenv /etc/zprofile /etc/zshrc /etc/zlogin /etc/profile /etc/bashrc /etc/paths /etc/paths.d/*; do
+                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done; }
+          snap > "$RUNNER_TEMP/before"
+          env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color NONINTERACTIVE=1 \
+            /bin/zsh -l -i -c '(s="$(cat "$1")" && bash -c "$s")' zsh "$GITHUB_WORKSPACE/scripts/$SCRIPT" </dev/null
+          snap > "$RUNNER_TEMP/after"
+          echo "--- what the run changed"
+          diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" || true
+          # An `if`, not `[ -f ] && ...`: with no ~/.zprofile that would be the step's last status,
+          # and fail a run that went right (the first real run did, #250).
+          if [ -f ~/.zprofile ]; then echo "--- ~/.zprofile"; cat ~/.zprofile; fi
+
+      - name: A new terminal finds Homebrew
+        run: |
+          found="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"' 2>/dev/null </dev/null | sed -n 's/.*CSA_BREW=//p' || true)"
+          if [ "$found" != /opt/homebrew/bin/brew ]; then
+            echo "::error::a new terminal finds '${found:-nothing}', not /opt/homebrew/bin/brew"
+            exit 1
+          fi
+          if [ -f /etc/paths.d/homebrew ]; then
+            echo "found through /etc/paths.d/homebrew (Homebrew's installer wrote it)"
+          else
+            echo "found through a startup file:"; grep -Hn 'brew shellenv' ~/.zprofile ~/.zshrc ~/.zshenv ~/.zlogin 2>/dev/null || true
+          fi
+
+      - name: A second run changes no startup file
+        run: |
+          snap() { for f in ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc \
+                            /etc/zshenv /etc/zprofile /etc/zshrc /etc/zlogin /etc/profile /etc/bashrc /etc/paths /etc/paths.d/*; do
+                     if [ -e "$f" ]; then shasum "$f"; else echo "missing $f"; fi; done; }
+          snap > "$RUNNER_TEMP/first"
+          env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color NONINTERACTIVE=1 \
+            /bin/zsh -l -i -c '(s="$(cat "$1")" && bash -c "$s")' zsh "$GITHUB_WORKSPACE/scripts/$SCRIPT" </dev/null
+          snap > "$RUNNER_TEMP/second"
+          if ! diff "$RUNNER_TEMP/first" "$RUNNER_TEMP/second"; then
+            echo "::error::the second run changed a startup file"
+            exit 1
+          fi
+          echo "startup files unchanged by the second run"
+          # And it left Homebrew working: a rerun that broke brew would change no startup file either.
+          found="$(env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm-256color \
+            /bin/zsh -l -i -c 'print -r -- "CSA_BREW=$(command -v brew)"' 2>/dev/null </dev/null | sed -n 's/.*CSA_BREW=//p' || true)"
+          if [ "$found" != /opt/homebrew/bin/brew ] || ! /opt/homebrew/bin/brew --version >/dev/null; then
+            echo "::error::after the second run a new terminal finds '${found:-nothing}', or brew doesn't run"
+            exit 1
+          fi
+          echo "a new terminal still finds a working /opt/homebrew/bin/brew"
