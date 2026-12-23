@@ -180,6 +180,10 @@ LITERAL_INSTALL = {
             + _LITERAL_ARG,
 }
 
+# PowerShell's named label in any position: `Install-NpmPackage -Package x -Label "Wrangler"`.
+NAMED_LABEL_PS1 = (r"""(?i)(?:^|[;&|{(])\s*(?:Install-WingetPackage|Install-NpmPackage)\b[^\n;|]*?"""
+                   r"""\s-Label(?::|\s+)(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)\-][^\s"'$;|&)]*))""")
+
 # The row a list step's plan prints inside its loop over the list: a label from a variable.
 LIST_ROW = {
     ".sh": r'plan_line\s+"\$\{?[A-Za-z_]',
@@ -239,6 +243,15 @@ def strip_comments(text: str, suffix: str) -> str:
     return "\n".join(out)
 
 
+def list_kinds(text: str, name: str) -> list[str]:
+    """The kinds in a bash list declared `NAME=(` ... `)` with "label:kind:..." entries, in order."""
+    m = re.search(r"(?ms)^" + re.escape(name) + r"=\(\n(.*?)^\)", text)
+    if not m:
+        return []
+    fields = [e.split(":") for e in re.findall(r'^\s*"([^"]*)"', m.group(1), re.M)]
+    return list(dict.fromkeys(f[1] for f in fields if len(f) > 1))
+
+
 def case_arms(loop: str) -> dict[str, str]:
     """A bash loop's `case` arms: each pattern (`cask`, `npm`, ...) and its text up to `;;`."""
     arms: dict[str, str] = {}
@@ -276,6 +289,18 @@ SCRIPTS = {
     "scripts/macos-work-tools.sh": ("main() {", "preflight() {"),
     "scripts/windows-work-tools.ps1": ("function Main {", "function Show-Preflight"),
 }
+
+
+def unlisted(files: dict[str, str]) -> list[str]:
+    """The entry points among `files` (path -> text) that have a main and a plan but no SCRIPTS
+    entry: nothing else checks that their plans name their steps."""
+    problems = []
+    for rel, text in files.items():
+        lines = text.splitlines()
+        if rel not in SCRIPTS and all(any(l.startswith(o) for l in lines) for o in openers(rel)):
+            problems.append(f"{rel} has a main and a plan, and SCRIPTS doesn't list it - "
+                            f"nothing checks that its plan names its steps")
+    return problems
 
 
 def openers(path: str) -> tuple[str, str]:
@@ -385,6 +410,11 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
             # `foreach ($devApp in $DevWingetApps)` printing `$($app.Label)` repeats another app.
             var = re.match(r"(?i)\s*foreach\s*\(\s*\$(\w+)", loop).group(1)
             row = r'(?i)Write-Host\s+"\s{2}\$\(\$' + re.escape(var) + r'\.Label\)'
+        elif loop is not None:
+            # `IFS=: read -r dev_label kind ...` and a row printing "$label" repeats another app.
+            read = re.search(r"\bread\s+(?:-r\s+)?([A-Za-z_]\w*)", loop)
+            if read:
+                row = r'plan_line\s+"\$\{?' + re.escape(read.group(1)) + r'\b'
         if loop is None or not re.search(row, loop):
             problems.append(
                 f"{path}: {step} installs {name}, and the plan doesn't print a row for each of its "
@@ -394,19 +424,24 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
         # A list of several kinds (macOS's CSA_DEV_TOOLS: cask, formula, npm) is installed by a
         # `case`; the plan must print a row in an arm for every kind the step installs.
         outside = re.sub(r"(?ms)^\s*case\b.*?^\s*esac\b", "", loop)
-        if re.search(LIST_ROW[suffix], outside):
+        if re.search(row, outside):
             continue   # the row is printed once per entry, after the case, whatever its kind
         plan_arms = case_arms(loop)
-        for kind in case_arms(installs):
-            if kind == "*":
-                continue
-            if not re.search(LIST_ROW[suffix], plan_arms.get(kind, plan_arms.get("*", ""))):
+        # The kinds are the list's own (its second field), so an installer's `*)` arm can't hide
+        # one; the installer's arms stand in only when the list can't be read.
+        kinds = list_kinds(text, name) or [k for k in case_arms(installs) if k != "*"]
+        for kind in kinds if plan_arms else []:
+            if not re.search(row, plan_arms.get(kind, plan_arms.get("*", ""))):
                 problems.append(
                     f"{path}: {step} installs {name}'s {kind} entries, and the plan prints no row "
                     f"for them - the user agreed to a list that does not mention those apps"
                 )
-    for groups in re.findall(LITERAL_INSTALL[suffix], own, re.M):
-        label = next(g for g in groups if g)
+    found = re.findall(LITERAL_INSTALL[suffix], own, re.M)
+    if suffix == ".ps1":
+        found += re.findall(NAMED_LABEL_PS1, own, re.M)
+    for label in dict.fromkeys(next(g for g in groups if g) for groups in found):
+        if label.startswith("-"):
+            continue   # a parameter's name read in the positional slot; the named form reads it
         if not plan_has(body, label):
             problems.append(
                 f"{path}: {step} installs \"{label}\" but the plan has no \"{label}\" row - "
@@ -662,6 +697,31 @@ def self_test() -> None:
     got = list_step_problems(ps_steps + other_var, "scripts/windows-work-tools.ps1", "Install-Dev",
                              "install_dev", other_var)
     assert len(got) == 1 and "doesn't print a row" in got[0], got
+    # Round 5: a named -Label in any position; a row printing another loop's label; a kind the
+    # list holds that only the installer's `*)` handles; an entry point SCRIPTS leaves out.
+    late = ps_steps.replace('Install-NpmPackage \"Wrangler\" \"wrangler\" \"wrangler\"',
+                            'Install-NpmPackage -Package \"wrangler\" -Bin \"wrangler\" -Label \"Wrangler\"')
+    assert late != ps_steps
+    no_w = no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps")
+    got = list_step_problems(late + no_w, "scripts/windows-work-tools.ps1", "Install-Dev", "install_dev", no_w)
+    assert len(got) == 1 and 'no "Wrangler" row' in got[0], got
+    assert list_step_problems(late + good_ps, "scripts/windows-work-tools.ps1", "Install-Dev",
+                              "install_dev", good_ps) == []
+    reads = ('preflight() {\n  for entry in "${CSA_CORE_APPS[@]}"; do\n'
+             '    IFS=: read -r core_label cask app <<< "$entry"\n    plan_line "$label" "x"\n  done\n}\n')
+    got = list_step_problems(sh_steps + reads, "scripts/macos-work-tools.sh", "install_core",
+                             "install_core", reads.replace("x", "x") + '  plan_line "Git" "y"\n')
+    assert any("doesn't print a row" in g for g in got), got
+    decl = 'CSA_DEV_TOOLS=(\n  "A:cask:a:A"\n  "B:formula:b:b"\n  "C:npm:c:c"\n)\n'
+    star_dev = dev.replace('      npm)     install_npm_package', '      *)       install_npm_package')
+    no_formula = dev_plan   # arms for cask and npm only; the list also holds a formula
+    got = list_step_problems(decl + star_dev + no_formula, "scripts/macos-work-tools.sh", "install_dev",
+                             "install_dev", no_formula)
+    assert len(got) == 1 and "formula entries" in got[0], got
+    assert list_kinds(decl, "CSA_DEV_TOOLS") == ["cask", "formula", "npm"]
+    main_plan = "main() {\n  install_x\n}\npreflight() {\n  :\n}\n"
+    assert unlisted({"scripts/macos-new.sh": main_plan}) and not unlisted({"scripts/macos-work-tools.sh": main_plan})
+    assert not unlisted({"scripts/macos-lib.sh": "helper() {\n  :\n}\n"})
     # A step with a trailing comment is a step.
     assert steps_in_main("function Main {\n    Install-Dev  # developer profile\n}\n",
                          "scripts/windows-work-tools.ps1") == ["Install-Dev"]
@@ -694,14 +754,9 @@ def main(argv: list[str]) -> int:
     all_problems: list[str] = []
     if rev is None:
         # An entry point left out of SCRIPTS is checked by nothing, and this would still pass.
-        for f in sorted((ROOT / "scripts").glob("*.sh")) + sorted((ROOT / "scripts").glob("*.ps1")):
-            rel = f.relative_to(ROOT).as_posix()
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-            openers = (("main() {", "preflight() {") if f.suffix == ".sh"
-                       else ("function Main {", "function Show-Preflight"))
-            if rel not in SCRIPTS and all(any(l.startswith(o) for l in lines) for o in openers):
-                all_problems.append(f"{rel} has a main and a plan, and SCRIPTS doesn't list it - "
-                                    f"nothing checks that its plan names its steps")
+        files = sorted((ROOT / "scripts").glob("*.sh")) + sorted((ROOT / "scripts").glob("*.ps1"))
+        all_problems += unlisted({f.relative_to(ROOT).as_posix(): f.read_text(encoding="utf-8", errors="replace")
+                                  for f in files})
     all_seen: set[str] = set()
     for path in SCRIPTS:
         problems, seen = audit(path, rev)
