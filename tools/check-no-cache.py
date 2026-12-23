@@ -53,6 +53,13 @@ def is_text(data: bytes) -> bool:
     return b"\0" not in data[:8192]
 
 
+def select(name: str, data: bytes) -> str | None:
+    """A tracked file's text if the guard reads it: not archives/, not this file, not binary."""
+    if not name or name.startswith(SKIP_DIRS) or name in SKIP_FILES or not is_text(data):
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
 def files_at(rev: str | None) -> dict[str, str]:
     """Tracked text files, path -> text, from the tree or from a revision."""
     names = subprocess.run(["git", "ls-files"] if rev is None else ["git", "ls-tree", "-r", "--name-only", rev],
@@ -60,7 +67,7 @@ def files_at(rev: str | None) -> dict[str, str]:
     out = {}
     for name in names:
         if not name or name.startswith(SKIP_DIRS) or name in SKIP_FILES:
-            continue
+            continue   # before reading it
         if rev is None:
             path = ROOT / name
             if not path.is_file() or path.is_symlink():
@@ -68,9 +75,9 @@ def files_at(rev: str | None) -> dict[str, str]:
             data = path.read_bytes()
         else:
             data = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=ROOT, capture_output=True).stdout
-        if not is_text(data):
-            continue
-        out[name] = data.decode("utf-8", errors="replace")
+        text = select(name, data)
+        if text is not None:
+            out[name] = text
     return out
 
 
@@ -169,9 +176,11 @@ def stages(line: str) -> list[str]:
     return out
 
 
-# $headers = @{ 'Cache-Control' = 'no-cache' } in PowerShell, passed later as -Headers $headers.
+# The header held in a variable: $headers = @{ 'Cache-Control' = 'no-cache' } passed as
+# -Headers $headers in PowerShell, h='Cache-Control: no-cache' passed as -H "$h" in bash.
 HEADER_VAR = re.compile(r"""(?i)\$(\w+)\s*=\s*@\{[^}]*?['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
-PASSED_VAR = re.compile(r"(?i)-Headers\s+\$(\w+)")
+HEADER_STR = re.compile(r"""(?i)(?:^|[\s;(])([A-Za-z_]\w*)=["']Cache-Control:\s*no-cache""")
+PASSED_VAR = re.compile(r"""(?i)(?:-Headers|-H)\s+["']?\$\{?(\w+)""")
 
 
 def raw_vars(files: dict[str, str]) -> set[str]:
@@ -188,14 +197,18 @@ def audit(files: dict[str, str]) -> list[str]:
         foreign = {fold(f) for f in foreign_vars(text)}
         names = {v for v in all_names if fold(v) not in foreign}
         var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
-        held = {h.lower() for h in HEADER_VAR.findall(text)}
+        # Comments stripped first: a commented-out entry isn't in the hashtable.
+        bare = "\n".join(code_part(x) for x in text.replace("\r\n", "\n").split("\n"))
+        held = {h.lower() for h in HEADER_VAR.findall(bare) + HEADER_STR.findall(bare)}
         for n, line in commands(text, path):
             # Each stage on its own: in `curl URL | grep 'Cache-Control: no-cache'` the header is
             # grep's, and in `curl -H ... A && curl B` the first header isn't B's.
+            mentions = RAW_RE.search(line) or (var and var.search(line))
             for stage in stages(line):
                 if not FETCHER.search(stage):
                     continue
-                if not RAW_RE.search(stage) and not (var and var.search(stage)):
+                here = RAW_RE.search(stage) or (var and var.search(stage))
+                if not here and ("://" in stage or not mentions):
                     continue
                 passed = {v.lower() for v in PASSED_VAR.findall(stage)}
                 if not HEADER.search(stage) and not (passed & held):
@@ -287,16 +300,32 @@ def self_test() -> None:
     assert audit(held) == [], audit(held)
     unheld = {**ok, "y.ps1": "$headers = @{'Accept'='text/plain'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
     assert len(audit(unheld)) == 1, audit(unheld)
-    # A file with a NUL byte is binary.
+    # A file with a NUL byte is binary; archives/ and this file are skipped.
     assert is_text(b"curl x\n") and not is_text(b"curl x\0\n")
+    assert select("logo.png", b"\x89PNG\0\0") is None and select("archives/x.sh", b"curl") is None
+    assert select("tools/check-no-cache.py", b"x") is None and select("docs/x.md", b"curl") == "curl"
+    # printf's format holds the curl and header; its argument, after the `&&` in the format, the base.
+    fmt = ("  printf '    (s=\"$(curl -fsSL -H '\"'\"'Cache-Control: no-cache'\"'\"' %s/%s)\" && bash -c \"$s\")\\n' \\\n"
+           '      "$CSA_RAW_BASE" "$SCRIPT_LABEL"\n')
+    assert audit({**ok, "y.sh": fmt}) == [], audit({**ok, "y.sh": fmt})
+    bare_fmt = fmt.replace("-H '\"'\"'Cache-Control: no-cache'\"'\"' ", "")
+    assert len(audit({**ok, "y.sh": bare_fmt})) == 1, audit({**ok, "y.sh": bare_fmt})
+    # A commented-out entry isn't in the hashtable; bash's header in a variable counts.
+    hushvar = {**ok, "y.ps1": "$headers = @{\r\n    'Accept' = 'text/plain'\r\n    # 'Cache-Control' = 'no-cache'\r\n}\r\n"
+                              "irm \"$CsaRawBase/x.ps1\" -Headers $headers\r\n"}
+    assert len(audit(hushvar)) == 1, audit(hushvar)
+    shvar = {**ok, "y.sh": "cache_header='Cache-Control: no-cache'\ncurl -H \"$cache_header\" \"$CSA_RAW_BASE/x.sh\"\n"}
+    assert audit(shvar) == [], audit(shvar)
     # Another repository whose name starts the same is not this one.
     fork = {**ok, "y.sh": f"curl -fsSL https://{RAW}-Fork/HEAD/README.md\n"}
     assert audit(fork) == [], audit(fork)
     # A file that points the name at another host isn't fetching this repository's files.
     elsewhere = {**ok, "t.Tests.ps1": "$CsaRawBase = 'https://example.invalid/scripts'\nirm \"$CsaRawBase/t.ps1\"\n"}
     assert audit(elsewhere) == [], audit(elsewhere)
-    # archives/ is not read, and a file that isn't text is not either.
-    assert not any(p.startswith("archives/") for p in files_at(None))
+    # The real tree: archives/ is not read; Markdown, scripts and extensionless files are.
+    real = files_at(None)
+    assert not any(p.startswith("archives/") for p in real)
+    assert {"README.md", "ENGINEERING.md", "scripts/macos-ai-tools.sh", ".gitattributes"} <= set(real), sorted(real)[:5]
 
 
 def main(argv: list[str]) -> int:
