@@ -46,8 +46,9 @@ the scope being claimed: *every step this script defines and calls from main()*.
 
 
 `--rev` reads the scripts from a git revision instead of disk, which is how the validation in
-#80 is reproducible rather than asserted: at `0846924` (the commit before #76) this must report
-exactly `Install-Uv` and `Install-DocPythonDeps` on the Windows side, and nothing else.
+#80 is reproducible rather than asserted: at `0846924` (the commit before #76) this reports nine
+findings, as ENGINEERING.md says. `Install-Uv` and `Install-DocPythonDeps` are the two #76 found
+by hand; the internal MCP servers and the updater's snapshot had no rows then either.
 """
 
 import importlib.util
@@ -169,11 +170,41 @@ LIST_STEPS: dict[str, dict[str, list[str]]] = {
     "install_dev": {".sh": ["CSA_DEV_TOOLS"], ".ps1": ["$DevWingetApps"]},
 }
 
-# An install by a literal label: its first argument is a quoted string with no variable in it.
+# An install by a literal label: its first argument has no variable in it, in double quotes,
+# single quotes or none. PowerShell's command names match in any letter case.
+_LITERAL_ARG = r"""\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$;|&)]+))"""
 LITERAL_INSTALL = {
-    ".sh": r'^\s*(?:install_formula|install_cask|install_npm_package)\s+"([^"$]+)"',
-    ".ps1": r'^\s*(?:Install-WingetPackage|Install-NpmPackage)\s+"([^"$]+)"',
+    ".sh": r"^\s*(?:install_formula|install_cask|install_npm_package)" + _LITERAL_ARG,
+    ".ps1": r"(?i)^\s*(?:Install-WingetPackage|Install-NpmPackage)" + _LITERAL_ARG,
 }
+
+# The row a list step's plan prints inside its loop over the list: a label from a variable.
+LIST_ROW = {
+    ".sh": r'plan_line\s+"\$\{?[A-Za-z_]',
+    ".ps1": r'(?i)Write-Host\s+"\s{2}\$\(\$[A-Za-z_]\w*\.Label\)',
+}
+
+
+def list_loop(body: str, name: str, suffix: str) -> str | None:
+    """The body of the plan's first loop over the list `name`, by indentation: from its header to
+    the `done` (bash) or `}` (PowerShell) at the header's own indentation. None if there's none."""
+    lines = body.splitlines()
+    if suffix == ".sh":
+        head = re.compile(r"^(\s*)for\s+\w+\s+in\s+\"\$\{" + re.escape(name) + r"\[@\]\}\"")
+        close = "done"
+    else:
+        head = re.compile(r"(?i)^(\s*)foreach\s*\(\s*\$\w+\s+in\s+" + re.escape(name) + r"\s*\)")
+        close = "}"
+    for i, line in enumerate(lines):
+        m = head.match(line)
+        if not m:
+            continue
+        indent = m.group(1)
+        for j in range(i + 1, len(lines)):
+            if lines[j].startswith(indent + close) and not lines[j][len(indent)].isspace():
+                return "\n".join(lines[i : j + 1])
+        return "\n".join(lines[i:])
+    return None
 
 # For the one exemption that is really "previewed differently", say what must be present.
 PREVIEW_CALL = {
@@ -247,7 +278,16 @@ def plan_has(body: str, label: str) -> bool:
     The trailing-character requirement is what stops `Git` from being satisfied by
     `GitHub CLI ........`, which is a real pair in these files.
     """
-    return re.search(r'(?:"\s{2}|plan_line\s+")' + re.escape(label) + r"(?=[ .:\"])", body) is not None
+    if re.search(r'plan_line\s+"' + re.escape(label) + '"', body):
+        return True
+    for m in re.finditer(r'"\s{2}' + re.escape(label) + r"(?=[ .:\"])", body):
+        # A dotted row ("  Homebrew on PATH .. add") is labelled by everything before its dots, so
+        # "Homebrew" is not "Homebrew on PATH". A padded row has no dots and is read as before.
+        rest = body[m.end() :].split('"', 1)[0]
+        dots = re.search(r"\s\.{2,}", rest)
+        if dots is None or rest[: dots.start()].strip() == "":
+            return True
+    return False
 
 
 def function_body(text: str, name: str, path: str) -> str:
@@ -271,16 +311,20 @@ def list_step_problems(text: str, path: str, step: str, key: str, body: str) -> 
     if not own:
         return [f"{path}: {step} runs in main() but this file doesn't define it"]
     problems = []
+    flags = re.I if suffix == ".ps1" else 0   # PowerShell's variables match in any letter case
     for name in names:
         word = re.escape(name) + r"(?![A-Za-z0-9_])"
-        if not re.search(word, own):
+        if not re.search(word, own, flags):
             problems.append(f"{path}: {step} doesn't read {name}, so LIST_STEPS is out of date")
-        if not re.search(word, body):
+            continue
+        loop = list_loop(body, name, suffix)
+        if loop is None or not re.search(LIST_ROW[suffix], loop):
             problems.append(
-                f"{path}: {step} installs {name}, and the plan doesn't list it - "
-                f"the user agreed to a list that does not mention those apps"
+                f"{path}: {step} installs {name}, and the plan doesn't print a row for each of its "
+                f"entries - the user agreed to a list that does not mention those apps"
             )
-    for label in re.findall(LITERAL_INSTALL[suffix], own, re.M):
+    for groups in re.findall(LITERAL_INSTALL[suffix], own, re.M):
+        label = next(g for g in groups if g)
         if not plan_has(body, label):
             problems.append(
                 f"{path}: {step} installs \"{label}\" but the plan has no \"{label}\" row - "
@@ -307,7 +351,10 @@ def candidates(step: str) -> list[str]:
 
 
 def audit(path: str, rev: str | None) -> tuple[list[str], set[str]]:
-    text = _read(path, rev)
+    return audit_text(_read(path, rev), path, rev)
+
+
+def audit_text(text: str, path: str, rev: str | None) -> tuple[list[str], set[str]]:
     steps = steps_in_main(text, path)
     body = plan_body(text, path)
     problems: list[str] = []
@@ -417,15 +464,16 @@ def self_test() -> None:
         "  for entry in \"${CSA_CORE_APPS[@]}\"; do install_cask \"$label\" \"$cask\"; done\n"
         "}\n"
     )
-    good_plan = 'preflight() {\n  plan_line "Git" "install"\n  for e in "${CSA_CORE_APPS[@]}"; do :; done\n}\n'
+    good_plan = ('preflight() {\n  plan_line "Git" "install"\n  for e in "${CSA_CORE_APPS[@]}"; do\n'
+                 '    plan_line "$label" "install"\n  done\n}\n')
     sh = sh_steps + good_plan
     assert list_step_problems(sh, "scripts/macos-work-tools.sh", "install_core", "install_core",
                               good_plan) == []
     no_list = 'preflight() {\n  plan_line "Git" "install"\n}\n'
     got = list_step_problems(sh_steps + no_list, "scripts/macos-work-tools.sh", "install_core",
                              "install_core", no_list)
-    assert len(got) == 1 and "the plan doesn't list it" in got[0], got
-    no_row = 'preflight() {\n  for e in "${CSA_CORE_APPS[@]}"; do :; done\n}\n'
+    assert len(got) == 1 and "doesn't print a row" in got[0], got
+    no_row = good_plan.replace('  plan_line "Git" "install"\n', "")
     got = list_step_problems(sh_steps + no_row, "scripts/macos-work-tools.sh", "install_core",
                              "install_core", no_row)
     assert len(got) == 1 and 'no "Git" row' in got[0], got
@@ -435,14 +483,48 @@ def self_test() -> None:
     assert len(got) == 1 and "LIST_STEPS is out of date" in got[0], got
     # A prefix of the list's name is not the list: $CoreApps must not be found in $CoreAppsOld.
     ps_steps = "function Install-Dev {\n    foreach ($app in $DevWingetApps) { }\n    Install-NpmPackage \"Wrangler\" \"wrangler\" \"wrangler\"\n}\n"
-    ps_plan = 'function Show-Preflight {\n    foreach ($app in $DevWingetAppsOld) { }\n    Write-Host "  Wrangler .......... install via npm"\n}\n'
+    ps_plan = ('function Show-Preflight {\n    foreach ($app in $DevWingetAppsOld) {\n'
+               '        Write-Host "  $($app.Label) .... installed"\n    }\n'
+               '    Write-Host "  Wrangler .......... install via npm"\n}\n')
     got = list_step_problems(ps_steps + ps_plan, "scripts/windows-work-tools.ps1", "Install-Dev",
                              "install_dev", ps_plan)
-    assert len(got) == 1 and "$DevWingetApps" in got[0], got
+    assert len(got) == 1 and "$DevWingetApps" in got[0] and "doesn't print a row" in got[0], got
     no_wrangler = ps_plan.replace("Wrangler", "Wrangle")
     got = list_step_problems(ps_steps + no_wrangler, "scripts/windows-work-tools.ps1", "Install-Dev",
                              "install_dev", no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"))
     assert len(got) == 1 and 'no "Wrangler" row' in got[0], got
+
+    # A plan loop over the list that prints nothing is no row (Codex round 1 on #229 item 7).
+    silent = good_plan.replace('    plan_line "$label" "install"\n', "    :\n")
+    got = list_step_problems(sh_steps + silent, "scripts/macos-work-tools.sh", "install_core",
+                             "install_core", silent)
+    assert len(got) == 1 and "doesn't print a row" in got[0], got
+    # A longer dotted row is not the step's row: "Homebrew on PATH" is not "Homebrew".
+    assert not plan_has('echo "  Homebrew on PATH .. add to ~/.zprofile"', "Homebrew")
+    assert plan_has('echo "  Homebrew .......... installed"', "Homebrew")
+    assert not plan_has('  plan_line "Homebrew on PATH" "add"', "Homebrew")
+    # A literal label in single quotes, or none, is still literal; PowerShell in any case.
+    for call in ("  install_formula 'jq' 'jq'\n", "  install_formula jq jq\n"):
+        got = list_step_problems(sh_steps.replace("}\n", call + "}\n", 1) + good_plan,
+                                 "scripts/macos-work-tools.sh", "install_core", "install_core", good_plan)
+        assert len(got) == 1 and 'no "jq" row' in got[0], (call, got)
+    lower = ps_steps.replace("Install-NpmPackage", "install-npmpackage").replace("$DevWingetApps", "$devwingetapps")
+    good_ps = ps_plan.replace("$DevWingetAppsOld", "$DevWingetApps")
+    assert list_step_problems(lower + good_ps, "scripts/windows-work-tools.ps1", "Install-Dev",
+                              "install_dev", good_ps) == []
+    got = list_step_problems(lower + no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"),
+                             "scripts/windows-work-tools.ps1", "Install-Dev", "install_dev",
+                             no_wrangler.replace("$DevWingetAppsOld", "$DevWingetApps"))
+    assert len(got) == 1 and 'no "Wrangler" row' in got[0], got
+
+    # Through the audit itself, as main() runs it: a list step's finding must reach the report.
+    whole = ("install_core() {\n  for e in \"${CSA_CORE_APPS[@]}\"; do install_cask \"$l\"; done\n}\n"
+             "main() {\n  install_core\n}\n"
+             "preflight() {\n  for e in \"${CSA_CORE_APPS[@]}\"; do\n    plan_line \"$label\" \"x\"\n  done\n}\n")
+    assert audit_text(whole, "scripts/macos-work-tools.sh", None)[0] == []
+    broken = whole.replace('    plan_line \"$label\" \"x\"\n', "    :\n")
+    got = audit_text(broken, "scripts/macos-work-tools.sh", None)[0]
+    assert len(got) == 1 and "doesn't print a row" in got[0], got
 
 
 def main(argv: list[str]) -> int:
