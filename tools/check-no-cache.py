@@ -48,9 +48,12 @@ SKIP_DIRS = ("archives/",)
 SKIP_FILES = ("tools/check-no-cache.py",)
 
 FETCHER = re.compile(r"(?i)(?<![\w-])(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?![\w-])")
-HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
+# PowerShell's form may double its quotes inside a single-quoted string (''Cache-Control'').
+HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]+Cache-Control['"]+\s*=\s*['"]+no-cache['"]+""")
+# PowerShell's scope prefix: $script:CsaRawBase is $CsaRawBase.
+SCOPE = r"(?:(?:script|global|local|private):)?"
 # NAME="...DesktopSetup..." (or unquoted) in bash, $Name = '...' in PowerShell (also in Markdown).
-ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + END)
+ASSIGN = re.compile(r"""(?:^|[\s;(])\$?""" + SCOPE + r"""([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + END)
 
 
 def is_text(data: bytes) -> bool:
@@ -131,7 +134,7 @@ def commands(text: str, path: str = "") -> list[tuple[int, str]]:
 
 
 # Any variable assigned an https URL, to tell a file's own use of a name from the scripts'.
-ASSIGN_ANY = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://([^\s"']+)""")
+ASSIGN_ANY = re.compile(r"""(?:^|[\s;(])\$?""" + SCOPE + r"""([A-Za-z_]\w*)\s*=\s*["']?https://([^\s"']+)""")
 
 
 def foreign_vars(text: str) -> set[str]:
@@ -161,12 +164,21 @@ def code_part(line: str) -> str:
 
 
 def stages(line: str) -> list[str]:
-    """A command line cut at `|`, `||`, `&&` and `;`, except inside a PowerShell `@{ }` (a
-    hashtable's own `;`). A bash `{ a; b; }` group is cut: each fetch in it is its own."""
-    out, cur, opened, i = [], "", [], 0
+    """A command line cut at `|`, `||`, `&&` and `;`, except inside quotes (a header's own
+    `; charset=`) or a PowerShell `@{ }` (a hashtable's own `;`). A bash `{ a; b; }` group is
+    cut: each fetch in it is its own."""
+    out, cur, opened, quote, i = [], "", [], None, 0
     while i < len(line):
         ch = line[i]
-        if ch == "{":
+        if quote:
+            if ch == quote and line[i - 1:i] != "\\":
+                quote = None
+            cur += ch
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "{":
             opened.append(line[i - 1:i] == "@")
         elif ch == "}" and opened:
             opened.pop()
@@ -201,7 +213,7 @@ def audit(files: dict[str, str]) -> list[str]:
         fold = (lambda s: s.lower()) if flags else (lambda s: s)
         foreign = {fold(f) for f in foreign_vars(text)}
         names = {v for v in all_names if fold(v) not in foreign}
-        var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
+        var = re.compile(r"\$\{?" + SCOPE + r"(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
         for n, line in commands(text, path):
             # Each stage on its own: in `curl URL | grep 'Cache-Control: no-cache'` the header is
             # grep's, and in `curl -H ... A && curl B` the first header isn't B's.
@@ -299,6 +311,14 @@ def self_test() -> None:
     remark = {**ok, "y.ps1": "irm \"$CsaRawBase/a.ps1\" -Headers @{ # refresh after release\r\n"
                              "    'Cache-Control' = 'no-cache'\r\n}\r\n"}
     assert audit(remark) == [], audit(remark)
+    # A quoted `;` is the header's, not a command's end; $script: is the same name; PowerShell's
+    # doubled quotes in a single-quoted string are still the header.
+    charset = {**ok, "y.sh": 'curl -fsSL -H \'Accept: text/plain; charset=utf-8\' "$CSA_RAW_BASE/a.sh"\n'}
+    assert len(audit(charset)) == 1, audit(charset)
+    scoped = {**ok, "y.ps1": f"$script:CsaRawBase = 'https://{RAW}/HEAD/scripts'\r\nirm \"$script:CsaRawBase/w.ps1\"\r\n"}
+    assert len(audit(scoped)) == 1, audit(scoped)
+    doubled = {**ok, "y.ps1": f"Write-Host 'irm {url} -Headers @{{''Cache-Control''=''no-cache''}} | iex'\r\n"}
+    assert audit(doubled) == [], audit(doubled)
     # A hashtable with a second entry still carries the header.
     second = {**ok, "y.ps1": "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
     assert audit(second) == [], audit(second)
