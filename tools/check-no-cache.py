@@ -17,7 +17,8 @@ URLs). It must carry the header in curl's form (`Cache-Control: no-cache`) or Po
 string or a line of Markdown: a command shown to a person is copied as shown.
 
 WHAT IT DOES NOT SEE. A fetch whose URL reaches it through a variable that no file assigns
-literally, or through a function argument; a fetcher reached by another name. It reads lines,
+literally, or through a function argument; a fetcher reached by another name; a command YAML
+folds together from several lines (`run: >-`). It reads lines,
 not a grammar. `archives/` is skipped: those retired scripts' commands point at paths `main` no
 longer serves, so a header would make nothing fresher.
 
@@ -47,6 +48,11 @@ HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]Cache-Control['"]\s*=\
 ASSIGN = re.compile(r"""(?:^|[\s;(])\$?([A-Za-z_]\w*)\s*=\s*["']?https://""" + re.escape(RAW) + END)
 
 
+def is_text(data: bytes) -> bool:
+    """A file with a NUL byte near its start is binary (an image, an archive)."""
+    return b"\0" not in data[:8192]
+
+
 def files_at(rev: str | None) -> dict[str, str]:
     """Tracked text files, path -> text, from the tree or from a revision."""
     names = subprocess.run(["git", "ls-files"] if rev is None else ["git", "ls-tree", "-r", "--name-only", rev],
@@ -62,8 +68,8 @@ def files_at(rev: str | None) -> dict[str, str]:
             data = path.read_bytes()
         else:
             data = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=ROOT, capture_output=True).stdout
-        if b"\0" in data[:8192]:
-            continue   # binary
+        if not is_text(data):
+            continue
         out[name] = data.decode("utf-8", errors="replace")
     return out
 
@@ -85,9 +91,16 @@ def commands(text: str, path: str = "") -> list[tuple[int, str]]:
         # fetch's own hashtable: joining any open brace would swallow a loop's whole body.
         return (ps or md) and "@{" in line and bool(FETCHER.search(line)) and line.count("{") > line.count("}")
 
+    def clean(line: str, usage: bool) -> str:
+        """The command a line holds: a usage comment's text after its `#`, then either kind up
+        to its own trailing comment."""
+        return code_part(re.sub(r"^\s*#", "", line) if usage else line)
+
     out, i = [], 0
     while i < len(lines):
-        start, joined = i, lines[i]
+        start = i
+        usage = lines[i].lstrip().startswith("#")
+        joined = clean(lines[i], usage)
         while goes_on(joined) and i + 1 < len(lines) and i - start < 20:
             i += 1
             head = joined.rstrip()
@@ -96,7 +109,9 @@ def commands(text: str, path: str = "") -> list[tuple[int, str]]:
             if nxt.lstrip().startswith("#"):
                 # In a usage comment, the next comment line is the command's next line; in code,
                 # a comment line is only a comment, whatever it says.
-                nxt = re.sub(r"^\s*#", "", nxt) if lines[start].lstrip().startswith("#") else ""
+                nxt = clean(nxt, True) if usage else ""
+            else:
+                nxt = clean(nxt, False)
             joined = head + " " + nxt
         out.append((start + 1, joined))
         i += 1
@@ -119,10 +134,7 @@ def foreign_vars(text: str) -> set[str]:
 
 
 def code_part(line: str) -> str:
-    """A code line up to its trailing comment: a `#` after whitespace, outside quotes. A line
-    that is itself a comment (a usage example) is kept whole, as it is the command shown."""
-    if line.lstrip().startswith("#"):
-        return line
+    """A line up to its trailing comment: a `#` after whitespace, outside quotes."""
     quote, prev = None, " "
     for i, ch in enumerate(line):
         if quote:
@@ -134,6 +146,32 @@ def code_part(line: str) -> str:
             return line[:i]
         prev = ch
     return line
+
+
+def stages(line: str) -> list[str]:
+    """A command line cut at `|`, `||`, `&&` and `;`, except inside `{ }` (a hashtable's own `;`)."""
+    out, cur, depth, i = [], "", 0, 0
+    while i < len(line):
+        ch = line[i]
+        depth += ch == "{"
+        depth = max(0, depth - (ch == "}"))
+        if depth == 0 and line.startswith(("&&", "||"), i):
+            out.append(cur)
+            cur, i = "", i + 2
+            continue
+        if depth == 0 and ch in "|;":
+            out.append(cur)
+            cur, i = "", i + 1
+            continue
+        cur += ch
+        i += 1
+    out.append(cur)
+    return out
+
+
+# $headers = @{ 'Cache-Control' = 'no-cache' } in PowerShell, passed later as -Headers $headers.
+HEADER_VAR = re.compile(r"""(?i)\$(\w+)\s*=\s*@\{[^}]*?['"]Cache-Control['"]\s*=\s*['"]no-cache['"]""")
+PASSED_VAR = re.compile(r"(?i)-Headers\s+\$(\w+)")
 
 
 def raw_vars(files: dict[str, str]) -> set[str]:
@@ -150,15 +188,17 @@ def audit(files: dict[str, str]) -> list[str]:
         foreign = {fold(f) for f in foreign_vars(text)}
         names = {v for v in all_names if fold(v) not in foreign}
         var = re.compile(r"\$\{?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b", flags) if names else None
+        held = {h.lower() for h in HEADER_VAR.findall(text)}
         for n, line in commands(text, path):
-            # Each pipeline stage on its own: `curl URL | grep 'Cache-Control: no-cache'` sends
-            # no header. The header comes before a fetch's own pipe in every form used here.
-            for stage in code_part(line).split("|"):
+            # Each stage on its own: in `curl URL | grep 'Cache-Control: no-cache'` the header is
+            # grep's, and in `curl -H ... A && curl B` the first header isn't B's.
+            for stage in stages(line):
                 if not FETCHER.search(stage):
                     continue
                 if not RAW_RE.search(stage) and not (var and var.search(stage)):
                     continue
-                if not HEADER.search(stage):
+                passed = {v.lower() for v in PASSED_VAR.findall(stage)}
+                if not HEADER.search(stage) and not (passed & held):
                     problems.append(f"{path}:{n}: fetches this repository's files without "
                                     f"Cache-Control: no-cache: {line.strip()[:140]}")
                     break
@@ -203,7 +243,7 @@ def self_test() -> None:
     md_ps = {**ok, "y.md": f"irm {url} `\n    -Headers @{{'Cache-Control'='no-cache'}} | iex\n"}
     assert audit(md_ps) == [], audit(md_ps)
     # Prose's closing backtick doesn't carry the next line's header onto the command.
-    prose = {**ok, "y.md": f"Run `irm {url} | iex`\nThe header `Cache-Control: no-cache` is missing.\n"}
+    prose = {**ok, "y.md": f"Run `irm {url}`\nThe header `Cache-Control: no-cache` is missing.\n"}
     assert len(audit(prose)) == 1, audit(prose)
     # An open hashtable carries the header onto the next lines.
     table = {**ok, "y.ps1": "irm $CsaRawBase/x.ps1 -Headers @{\r\n    'Cache-Control' = 'no-cache'\r\n} | iex\r\n"}
@@ -231,6 +271,24 @@ def self_test() -> None:
     # A PowerShell file's own assignment of the name, in another case, wins.
     mine = {**ok, "y.ps1": "$csarawbase = 'https://example.org/list'\r\nirm $csarawbase\r\n"}
     assert audit(mine) == [], audit(mine)
+    # One fetch's header doesn't cover the next one in a chain.
+    chain = {**ok, "y.sh": 'curl -fsSL -H \'Cache-Control: no-cache\' "$CSA_RAW_BASE/a.sh" && curl -fsSL "$CSA_RAW_BASE/b.sh"\n'}
+    assert len(audit(chain)) == 1, audit(chain)
+    # A usage example's trailing comment isn't part of the command it shows.
+    todo = {**ok, "y.sh": '# curl -fsSL "$CSA_RAW_BASE/a.sh"  # TODO: add Cache-Control: no-cache\n'}
+    assert len(audit(todo)) == 1, audit(todo)
+    # A comment on a hashtable's opening line doesn't hide the header on the next.
+    remark = {**ok, "y.ps1": "irm \"$CsaRawBase/a.ps1\" -Headers @{ # refresh after release\r\n"
+                             "    'Cache-Control' = 'no-cache'\r\n}\r\n"}
+    assert audit(remark) == [], audit(remark)
+    # The header held in a variable, and a hashtable with a second entry.
+    held = {**ok, "y.ps1": "$headers = @{'Cache-Control'='no-cache'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"
+                           "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
+    assert audit(held) == [], audit(held)
+    unheld = {**ok, "y.ps1": "$headers = @{'Accept'='text/plain'}\r\nirm \"$CsaRawBase/a.ps1\" -Headers $headers\r\n"}
+    assert len(audit(unheld)) == 1, audit(unheld)
+    # A file with a NUL byte is binary.
+    assert is_text(b"curl x\n") and not is_text(b"curl x\0\n")
     # Another repository whose name starts the same is not this one.
     fork = {**ok, "y.sh": f"curl -fsSL https://{RAW}-Fork/HEAD/README.md\n"}
     assert audit(fork) == [], audit(fork)
