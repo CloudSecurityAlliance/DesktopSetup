@@ -31,6 +31,28 @@ BeforeAll {
         foreach ($definition in $definitions) { if ($needed.Contains($definition.Name)) { $definition.Extent.Text } }
     }
 
+    # Every fixture file is written through this (#258). Under Windows PowerShell 5.1, a file in
+    # %TEMP% rewritten or read straight after it was written fails now and then with "Stream was
+    # not readable" or "being used by another process": something, most likely the real-time
+    # scanner, holds the new file open for a moment. Measured on Windows 11 with Defender on,
+    # 2026-12-24: plain Set-Content failed 2 in 1,000 write-write-read cycles under 5.1 (0 under
+    # pwsh 7). This write then waits until an exclusive open succeeds, so nothing holds the file
+    # when git or the script reads it, and it failed 0 in 1,000 under both.
+    function script:Set-TestFile {
+        param([string]$Path, [string]$Value)
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while ($true) {
+            try {
+                [System.IO.File]::WriteAllText($Path, $Value)
+                $held = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+                $held.Dispose()
+                return
+            } catch [System.IO.IOException] {
+                if ([DateTime]::UtcNow -gt $deadline) { throw }
+                Start-Sleep -Milliseconds 20
+            }
+        }
+    }
     # An alias outranks a function, so one named claude would send these calls to the real CLI.
     $script:SavedAlias = Get-Alias claude -ErrorAction SilentlyContinue
     if ($script:SavedAlias) { Remove-Item alias:claude -Force }
@@ -76,7 +98,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
         foreach ($n in $script:Names) { [Environment]::SetEnvironmentVariable($n, $null) }
         $env:GIT_CONFIG_GLOBAL = Join-Path $TestDrive 'gitconfig'
         $env:GIT_CONFIG_NOSYSTEM = '1'
-        Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value $script:Rule -NoNewline
+        Set-TestFile $env:GIT_CONFIG_GLOBAL $script:Rule
         $global:CsaTestCalls = @(); $global:CsaTestWorks = ''
         $script:CsaSshRuleSaid = $false
         $script:Said = @()
@@ -90,7 +112,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
         @{ What = 'one organisation'; Base = 'git@github.com:CloudSecurityAlliance-Internal/'; Of = 'https://github.com/CloudSecurityAlliance-Internal/' }
     ) {
         $config = New-Rule $Base $Of
-        Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value $config -NoNewline
+        Set-TestFile $env:GIT_CONFIG_GLOBAL $config
         (Add-CsaMarketplace $script:Repo).ExitCode | Should -Be 0
         $global:CsaTestCalls.Count | Should -Be 2
         $global:CsaTestCalls[1] | Should -BeLike "plugin marketplace add $($script:Repo) -> https://github.com/$($script:Repo).git as*"
@@ -110,7 +132,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
 
     It 'is left alone when it works, and so is a mirror' {
         foreach ($case in @(@('', ''), @($script:Rule, 'git@*'), @($script:Mirror, 'https://mirror*'))) {
-            Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value $case[0] -NoNewline
+            Set-TestFile $env:GIT_CONFIG_GLOBAL $case[0]
             $global:CsaTestWorks = $case[1]; $global:CsaTestCalls = @()
             (Add-CsaMarketplace $script:Repo).ExitCode | Should -Be 0
             $global:CsaTestCalls.Count | Should -Be 1
@@ -120,7 +142,7 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
 
     It 'does not go around a mirror that is broken' {
         foreach ($base in 'https://mirror.example/', '/srv/mirror/', 'C:/mirror/', 'ssh://git@mirror.example/', 'git@mirror.example:', 'work-github:', 'ssh://git@github.com.example/') {
-            Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value (New-Rule $base 'https://github.com/') -NoNewline
+            Set-TestFile $env:GIT_CONFIG_GLOBAL (New-Rule $base 'https://github.com/')
             $global:CsaTestCalls = @()
             $result = Add-CsaMarketplace $script:Repo
             $result.ExitCode | Should -Be 1
@@ -140,9 +162,9 @@ Describe '<_>: a leftover SSH rule' -ForEach @('windows-ai-tools.ps1', 'windows-
     }
 
     It 'does not put a password from a git address in the debug log' {
-        Set-Content -LiteralPath $env:GIT_CONFIG_GLOBAL -Value (New-Rule 'https://u:hunter2@mirror.example/' 'https://github.com/') -NoNewline
+        Set-TestFile $env:GIT_CONFIG_GLOBAL (New-Rule 'https://u:hunter2@mirror.example/' 'https://github.com/')
         $CsaLog = Join-Path $TestDrive 'debug.log'
-        Set-Content -LiteralPath $CsaLog -Value ''   # so that the header, which needs icacls, is not written
+        Set-TestFile $CsaLog "`r`n"   # so that the header, which needs icacls, is not written
         $null = Add-CsaMarketplace $script:Repo
         $log = Get-Content -Raw $CsaLog
         $log | Should -Match 'u:<redacted>@mirror\.example.* could not be cloned'
