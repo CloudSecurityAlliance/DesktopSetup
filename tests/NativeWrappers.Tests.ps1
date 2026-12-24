@@ -171,6 +171,55 @@ Describe 'logging does not change what a wrapper returns' {
     }
 }
 
+Describe 'Write-CsaLog while another process holds the log (#258)' {
+    # Measured on Windows 11 with Defender on: a file written moments earlier is now and then
+    # held open for a moment, and a plain Add-Content then failed and the line was dropped.
+    # Here a second process holds the log exclusively; the line must still arrive once it lets
+    # go, and a log held for good must neither stop the run nor hold it up for long.
+    BeforeAll {
+        $script:Shell = (Get-Process -Id $PID).Path
+        function script:Start-Holder {
+            param([string]$Path, [int]$Milliseconds)
+            $ready = "$Path.held"
+            $code = "`$s = [IO.File]::Open('$Path', 'Open', 'ReadWrite', 'None'); " +
+                    "[IO.File]::WriteAllText('$ready', 'x'); Start-Sleep -Milliseconds $Milliseconds; `$s.Dispose()"
+            $proc = Start-Process -FilePath $script:Shell -ArgumentList '-NoProfile', '-Command', $code -PassThru -WindowStyle Hidden
+            $until = [DateTime]::UtcNow.AddSeconds(20)
+            while (-not (Test-Path -LiteralPath $ready)) {
+                if ([DateTime]::UtcNow -gt $until) { throw 'the holder never took the log' }
+                Start-Sleep -Milliseconds 20
+            }
+            return $proc
+        }
+    }
+
+    BeforeEach {
+        $script:CsaLog = Join-Path ([IO.Path]::GetTempPath()) ("csa-test-{0}.log" -f [guid]::NewGuid())
+        # Already there, so the header (which needs icacls) is not written.
+        [IO.File]::WriteAllText($script:CsaLog, "header`r`n")
+    }
+
+    AfterEach {
+        Remove-Item -LiteralPath $script:CsaLog, "$($script:CsaLog).held" -ErrorAction SilentlyContinue
+        $script:CsaLog = $null
+    }
+
+    It 'writes the line once the other process lets go' {
+        $holder = Start-Holder $script:CsaLog 250
+        Write-CsaLog 'the line that must not be lost' 'info'
+        $holder.WaitForExit(20000) | Should -BeTrue
+        Get-Content -LiteralPath $script:CsaLog -Raw | Should -Match '\[info\] the line that must not be lost'
+    }
+
+    It 'gives up within a second on a log held for good, and never throws' {
+        $holder = Start-Holder $script:CsaLog 3000
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        { Write-CsaLog 'dropped' 'info' } | Should -Not -Throw
+        $clock.ElapsedMilliseconds | Should -BeLessThan 1500
+        $holder.WaitForExit(20000) | Should -BeTrue
+    }
+}
+
 Describe 'Invoke-NativeOutput' {
     It 'returns stdout when the command succeeds' {
         Invoke-NativeOutput { sh -c 'echo hello' } | Should -Be 'hello'
