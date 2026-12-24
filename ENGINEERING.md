@@ -138,10 +138,9 @@ than in CI. A version-only change is legitimate on its own.
 
 ## The target runtime is Windows PowerShell 5.1
 
-Windows 11 ships 5.1. PowerShell 7 is a separate install, which this installer does not perform
-yet: adding it is decided ([ADR-007](DECISIONS-ADR.md)) and tracked in
-[#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217). Everything in
-`scripts/*.ps1` must still parse and run under 5.1 ([ADR-002](DECISIONS-ADR.md)).
+Windows 11 ships 5.1. PowerShell 7 is a separate install, which this installer never performs
+([ADR-008](DECISIONS-ADR.md)): it is the person's choice. Everything in `scripts/*.ps1` must
+parse and run under 5.1 ([ADR-002](DECISIONS-ADR.md)), and under 7 for whoever runs it there.
 
 **7-only syntax fails at *parse* time**, so the whole file is dead rather than one branch of it:
 the ternary `? :`, `??`, `??=`, `?.`, and the pipeline chain operators `&&` / `||`.

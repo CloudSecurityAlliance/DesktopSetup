@@ -8,12 +8,13 @@ Status: Proposed | Active | Implemented | Superseded by ADR-NNN | Deprecated
 
 ```
 ADR-001: main IS the release; there is no staging branch — Active — 2026-10-02
-ADR-002: Target Windows PowerShell 5.1, not 7 — Active, amended by ADR-007 — 2026-10-02
+ADR-002: Target Windows PowerShell 5.1, not 7 — Active — 2026-10-02
 ADR-003: The *-plugins filenames stay, despite being misleading — Active — 2026-10-02
 ADR-004: One source of repo facts; CLAUDE.md and AGENTS.md are pointers — Active — 2026-10-02
 ADR-005: A guard encodes the mistake it was written for, and self-tests — Active — 2026-10-02
 ADR-006: Exit 77 means "could not run here", counted apart from passes — Active — 2026-10-02
-ADR-007: Install PowerShell 7, then make it the standard for new Windows tools — Active — 2026-12-02
+ADR-007: Install PowerShell 7, then make it the standard for new Windows tools — Superseded by ADR-008 — 2026-12-02
+ADR-008: Never install PowerShell; support 5.1 and 7, whichever the person runs — Active — 2026-12-24
 ```
 
 Entries are inline rather than one file per decision. csa-skilljar uses a `DECISIONS-ADR/`
@@ -61,12 +62,11 @@ say which version they ran. See [FRICTION-006](FRICTION.md).
 
 ## ADR-002: Target Windows PowerShell 5.1, not 7
 
-**Status:** Active, amended by ADR-007 · **Date:** 2026-10-02
+**Status:** Active · **Date:** 2026-10-02
 
-**Amended 2026-12-02 by [ADR-007](#adr-007-install-powershell-7-then-make-it-the-standard-for-new-windows-tools).**
-The existing scripts still target 5.1, and this entry still governs them. What changed is that the
-installer will add PowerShell 7, and new tools may require it once that is proven. The "circular"
-argument below is withdrawn: 5.1 can install 7.
+**ADR-007 amended this on 2026-12-02 and was superseded on 2026-12-24 by
+[ADR-008](#adr-008-never-install-powershell-support-51-and-7-whichever-the-person-runs).** This entry
+governs again in full: every script runs under 5.1, and also under 7 for the person who has it.
 
 **Context.** Windows 11 ships Windows PowerShell 5.1. PowerShell 7 is an optional install and
 this installer does not perform it.
@@ -217,7 +217,7 @@ practice 2.
 
 ## ADR-007: Install PowerShell 7, then make it the standard for new Windows tools
 
-**Status:** Active, not built yet ([#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217)) · **Date:** 2026-12-02
+**Status:** Superseded by [ADR-008](#adr-008-never-install-powershell-support-51-and-7-whichever-the-person-runs), never built ([#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217)) · **Date:** 2026-12-02
 
 **Context.** [ADR-002](#adr-002-target-windows-powershell-51-not-7) kept PowerShell 7 out because
 needing a shell to run the installer looked circular. It isn't: the 5.1 that ships with Windows 11
@@ -246,3 +246,31 @@ every script that runs there.
 added to a profile has to go in both. The failure recorded in ADR-002 (41 checks that never ran on
 the runtime they protected) can now happen in either direction, so before stage 2 the checks must
 know which version each script targets.
+
+## ADR-008: Never install PowerShell; support 5.1 and 7, whichever the person runs
+
+**Status:** Active · **Date:** 2026-12-24 · supersedes [ADR-007](#adr-007-install-powershell-7-then-make-it-the-standard-for-new-windows-tools)
+([#217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217))
+
+**Context.** ADR-007 decided the installer would add PowerShell 7. Before any of it was built, a
+real Windows 11 PC showed what a machine can already hold: an MSI 7.6.11 and an MSIX 7.7.1 side by
+side, with `pwsh` on PATH, and so Claude Code, resolving to the older MSI that winget no longer
+tracks ([measured on #217](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/217#issuecomment-8018035903)).
+
+**Decision (maintainer).** DesktopSetup never installs PowerShell, and never removes it.
+Installing a shell is too low-level and too risky for a setup script: it changes what every
+terminal, profile and tool on the machine starts. Whether to have 7, and which copy, is the
+person's choice. Upgrading a copy the person already has is safe, so `windows-update.ps1`'s
+`winget upgrade --all` may update it like any other package.
+
+**Rationale.** The scripts must run under 5.1 anyway, because the one-line install starts there
+(ADR-002), so installing 7 bought users little and put the machine's shell at risk.
+
+**Rejected alternatives.**
+- *ADR-007: install 7, then make it the standard.* Withdrawn for the reason above.
+- *Hold PowerShell back from `upgrade --all`.* Upgrading an existing copy is not the risk.
+
+**Consequences.** Every `.ps1` parses and runs under both 5.1 and 7, and both are tested: CI's
+Windows job and `tools/check-all.sh` run Pester under each. No Windows tool may require 7. direnv
+on Windows ([#215](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/215)), whose hook
+needs 7.2, can only be offered to someone who already runs 7.
