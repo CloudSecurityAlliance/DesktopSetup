@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T20:40Z"
+$ScriptVersion = "2026-12-24T22:05Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1049,17 +1049,23 @@ function Add-CsaInternalTodo {
 # creates its data folder the first time it opens. On a fresh machine Desktop was installed
 # moments ago and has never run, so all of them skip it, and until now nothing said so (#156).
 #
-# Both places are checked, because the current Desktop is an MSIX package and Windows may keep a
-# package's data under LocalCache instead. If either exists, Desktop has been opened, and telling
-# the person to open it would be a to-do that never goes away. Which one it uses is unmeasured
-# (#184).
+# Both places are checked. Measured on Windows (#184, 2026-12-24): the MSIX Desktop 19.39161.4
+# keeps its data in %APPDATA%\Claude, and its Packages\Claude_*\LocalCache\Roaming\Claude does
+# not exist; a package may still be redirected there, so that place is checked too. If either
+# exists, Desktop has been opened, and telling the person to open it would be a to-do that never
+# goes away. The paths are literal (#224): a profile folder may have square brackets in its
+# name, which Test-Path would read as a wildcard. Claude_* is matched by -Filter, which takes only
+# the name's pattern, so the brackets in the path above it never are.
 function Show-ClaudeDesktopFirstRun {
     # Without these it can't be answered, and it is only a reminder: never end the run over it.
     # Plain strings, because Join-Path throws when the drive in the path isn't there.
     if (-not $env:APPDATA -or -not $env:LOCALAPPDATA) { return }
-    if (-not (Test-Path $env:APPDATA) -or -not (Test-Path $env:LOCALAPPDATA)) { return }
-    if (Test-Path "$env:APPDATA\Claude") { return }
-    if (Test-Path "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude") { return }
+    if (-not (Test-Path -LiteralPath $env:APPDATA) -or -not (Test-Path -LiteralPath $env:LOCALAPPDATA)) { return }
+    if (Test-Path -LiteralPath "$env:APPDATA\Claude") { return }
+    $packages = Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\Packages" -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue
+    foreach ($package in @($packages)) {
+        if (Test-Path -LiteralPath (Join-Path $package.FullName 'LocalCache\Roaming\Claude')) { return }
+    }
     # Last, because it is the slow one. --exact, or Anthropic.ClaudeCode would match too.
     $installed = Invoke-NativeOutput { winget list --id Anthropic.Claude --exact --accept-source-agreements }
     if (-not $installed -or -not ($installed | Select-String -SimpleMatch 'Anthropic.Claude')) { return }

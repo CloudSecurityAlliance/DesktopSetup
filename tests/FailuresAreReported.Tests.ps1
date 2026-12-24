@@ -160,6 +160,32 @@ Describe '<_>: a failure reaches the end of the run' -ForEach @('windows-ai-tool
         Should -Invoke Add-CsaTodo -Times 0 -Exactly
         $global:WingetCalls.Count | Should -Be 0
     }
+
+    Context 'under a profile folder with square brackets in its name (#224)' {
+        BeforeEach {
+            # Created through .NET: the brackets are the point, and no cmdlet may read them as a pattern.
+            $root = Join-Path $TestDrive ('[CSA] ' + [guid]::NewGuid().ToString('N'))
+            $env:APPDATA = Join-Path $root 'Roaming'; $env:LOCALAPPDATA = Join-Path $root 'Local'
+            $null = [System.IO.Directory]::CreateDirectory($env:APPDATA)
+            $null = [System.IO.Directory]::CreateDirectory($env:LOCALAPPDATA)
+            $global:WingetText = 'Claude  Anthropic.Claude  1.0'
+        }
+
+        It 'still mentions a Desktop that was never opened' {
+            Show-ClaudeDesktopFirstRun
+            Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter { $Order -eq 15 }
+        }
+
+        It 'says nothing once Desktop has been opened, in either place' {
+            $roaming = [System.IO.Directory]::CreateDirectory((Join-Path $env:APPDATA 'Claude'))
+            Show-ClaudeDesktopFirstRun
+            $roaming.Delete()
+            $null = [System.IO.Directory]::CreateDirectory((Join-Path $env:LOCALAPPDATA 'Packages\Claude_abc\LocalCache\Roaming\Claude'))
+            Show-ClaudeDesktopFirstRun
+            Should -Invoke Add-CsaTodo -Times 0 -Exactly
+            $global:WingetCalls.Count | Should -Be 0
+        }
+    }
 }
 
 Describe 'windows-ai-tools.ps1: the real to-do list' {
