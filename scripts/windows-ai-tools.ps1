@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-23T16:05Z"
+$ScriptVersion = "2026-12-24T02:48Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1093,7 +1093,10 @@ function Show-Preflight {
     # Python, not a venv: that Python is not PEP 668 externally-managed, so unlike macOS there
     # is no second environment to name here.
     $pyForDeps = if (Has-Command python) { 'python' } elseif (Has-Command python3) { 'python3' } else { $null }
-    if ($pyForDeps -and (Invoke-NativeQuiet { & $pyForDeps -c 'import yaml, pymupdf' }) -eq 0) {
+    $pymupdfForDeps = if ($pyForDeps) { (Get-CsaPipPackages $pyForDeps)['pymupdf'] } else { $null }
+    if ((Get-CsaMajorVersion $pymupdfForDeps) -ge 2) {
+        Write-Host "  Preflight deps .... replace pymupdf $pymupdfForDeps with 1.x (2.x requires onnxruntime)"
+    } elseif ($pyForDeps -and (Invoke-NativeQuiet { & $pyForDeps -c 'import yaml, pymupdf' }) -eq 0) {
         Write-Host "  Preflight deps .... installed (pyyaml, pymupdf)"
     } else {
         Write-Host "  Preflight deps .... install pyyaml + pymupdf"
@@ -1736,6 +1739,54 @@ function Install-DocToolchain {
     Refresh-Path
 }
 
+# The document-pipeline preflight deps, pinned as macOS pins CSA_DOC_PY_DEPS: pymupdf 2.x requires
+# onnxruntime, pymupdf-layout and pymupdf4llm unconditionally, and onnxruntime's official Windows
+# builds send Microsoft telemetry by default (only ORT_DISABLE_TELEMETRY=1 turns it off). 1.28.2
+# has no dependencies. Unlike macOS they go into the Python on PATH: Windows has no
+# ~/.default_venv. KEEP IN SYNC: $CsaDocPyDeps, Get-CsaPipPackages, Get-CsaMajorVersion and
+# Show-CsaPymupdfLeftovers are in windows-ai-tools.ps1 and windows-update.ps1.
+$CsaDocPyDeps = @('pyyaml', 'pymupdf>=1.24.3,<2')
+
+# What pip has in $Py: name -> version, names compared the way pip compares them (case-insensitive,
+# runs of -_. alike). Read from `pip list`, never by importing: importing pymupdf 2.x loads
+# onnxruntime. Empty when pip can't say.
+function Get-CsaPipPackages {
+    param([string]$Py)
+    $have = @{}
+    $raw = Invoke-NativeOutput { & $Py -m pip list --format=json --disable-pip-version-check }
+    if (-not $raw) { return $have }
+    try { $parsed = ($raw -join "`n") | ConvertFrom-Json } catch { return $have }
+    foreach ($p in @($parsed)) {
+        if ($p.name) { $have[(("$($p.name)" -replace '[-_.]+', '-').ToLowerInvariant())] = "$($p.version)" }
+    }
+    return $have
+}
+
+# The leading number of a version string; 0 when there is none.
+function Get-CsaMajorVersion {
+    param([string]$Version)
+    $m = [regex]::Match("$Version", '^\d+')
+    if ($m.Success) { return [int]$m.Value }
+    return 0
+}
+
+# What pymupdf 2.x brought in and pinning it below 2 leaves behind. Installing 1.x doesn't remove
+# them, and this never uninstalls anything itself - they may be the person's own - so it warns,
+# names them, and adds the exact command as a to-do. Only once pymupdf is below 2: while 2.x is
+# still there, removing what it requires would break it.
+function Show-CsaPymupdfLeftovers {
+    param([string]$Py, [hashtable]$Have)
+    if (-not $Have.ContainsKey('pymupdf') -or (Get-CsaMajorVersion $Have['pymupdf']) -ge 2) { return }
+    # Names to look for, never to install: a string, as macOS keeps them, so tests/test_python_pins.py
+    # still flags any install list that names onnxruntime.
+    $found = 'onnxruntime pymupdf-layout pymupdf4llm' -split ' ' | Where-Object { $Have.ContainsKey($_) }
+    $found = @($found)
+    if ($found.Count -eq 0) { return }
+    $names = $found -join ' '
+    Write-Warn "$Py still has $names, which pymupdf 2 brought in. onnxruntime's official Windows builds send Microsoft telemetry by default; nothing was uninstalled"
+    Add-CsaInternalTodo 44 "Remove what pymupdf 2 left in ${Py}: $names (onnxruntime sends Microsoft telemetry by default)" "$Py -m pip uninstall $names"
+}
+
 function Install-DocPythonDeps {
     $py = if (Has-Command python) { 'python' } elseif (Has-Command python3) { 'python3' } else { $null }
     if (-not $py) {
@@ -1753,17 +1804,30 @@ function Install-DocPythonDeps {
     # up in a real debug log. When it is finally removed this probe starts failing, and a failing
     # probe here means the script reinstalls the dependency on every single run, forever, while
     # reporting success. Probing the name we actually install avoids both.
-    if ((Invoke-NativeQuiet { & $py -c 'import yaml, pymupdf' }) -eq 0) {
+    # The version first, from pip: a working import used to be enough, so a pymupdf 2.x that
+    # windows-update.ps1 had upgraded to was kept, with onnxruntime, and importing it to check
+    # would load onnxruntime.
+    $have = Get-CsaPipPackages $py
+    $pymupdf = $have['pymupdf']
+    $two = (Get-CsaMajorVersion $pymupdf) -ge 2
+    if (-not $two -and (Invoke-NativeQuiet { & $py -c 'import yaml, pymupdf' }) -eq 0) {
         Write-Info "Document preflight deps already installed; skipping"
+        Show-CsaPymupdfLeftovers $py $have
         return
     }
 
-    Write-Info "Installing document preflight deps (pyyaml, pymupdf)"
+    if ($two) {
+        Write-Info "Replacing pymupdf $pymupdf with 1.x: pymupdf 2 requires onnxruntime, which sends Microsoft telemetry by default"
+    } else {
+        Write-Info "Installing document preflight deps ($($CsaDocPyDeps -join ', '))"
+    }
     # Same shield: pip writes warnings to stderr, and a failed install must degrade to a
     # warning rather than abort setup.
     if ((Invoke-NativeQuiet { & $py -m pip install --quiet --upgrade pyyaml 'pymupdf>=1.24.3,<2' }) -ne 0) {
         Write-Warn "Failed to install pyyaml/pymupdf - csa-preflight will print its own install hint"
+        return
     }
+    Show-CsaPymupdfLeftovers $py (Get-CsaPipPackages $py)
 }
 
 # Wrangler's engines.node asks for the most of anything installed here (">=22.0.0"), so the
