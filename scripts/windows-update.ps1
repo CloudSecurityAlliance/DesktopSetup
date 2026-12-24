@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T02:54Z"
+$ScriptVersion = "2026-12-24T20:40Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1434,12 +1434,118 @@ function Update-Winget {
     }
 }
 
+# npm and corepack are left alone only when they are the Node.js installer's own copies (#153),
+# the ownership rule macos-update.sh follows for Homebrew's node@24. Those live beside node.exe
+# (Program Files\nodejs), and winget upgrades them with Node. Measured on Windows (#184,
+# 2026-12-24, npm 10.9.3): `npm outdated -g` lists only what is under `npm prefix -g`
+# (%APPDATA%\npm), and npm.cmd runs %APPDATA%\npm\node_modules\npm when that exists. So an npm
+# listed there, after someone ran `npm install -g npm`, is the copy that runs, and skipping it
+# would freeze it. With no location, or no node.exe to compare with, it is left alone, as before.
+function Test-NpmNodeOwned {
+    param([string]$Name, [string]$Location, [string]$NodeDir)
+    if ($Name -ne 'npm' -and $Name -ne 'corepack') { return $false }
+    if (-not $Location -or -not $NodeDir) { return $true }
+    $root = $NodeDir.TrimEnd('\', '/') + '\'
+    return $Location.Replace('/', '\').StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# The folder holding the node.exe on PATH, or '' when there is none.
+function Get-NodeDir {
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $node) { return '' }
+    return (Split-Path -Parent $node.Source)
+}
+
+# True when npm's global folder does not exist yet: a person who never installed a global
+# package. Measured on Windows (#184, npm 10.9.3): `npm outdated -g` then prints an ENOENT error
+# object and exits -4058, while an empty folder gives {} and exit 0. That is nothing to update,
+# not a failure, and must not warn on every run.
+function Test-NpmNoGlobalDir {
+    $prefix = Invoke-NativeOutput { npm prefix -g }
+    $prefix = "$(@($prefix) | Select-Object -First 1)".Trim()
+    return [bool]($prefix -and -not (Test-Path -LiteralPath $prefix))
+}
+
+# `npm outdated -g --json`, read: Ok, and Packages (Name, Current, Latest). JSON rather than the
+# --parseable that macOS reads, because --parseable's first field is a path and a Windows path
+# has a colon in it. npm exits 1 both when something IS outdated and when it failed, so the exit
+# code decides nothing. Measured on npm 11.20: a failure prints {"error": {"code": ...}} on
+# stdout, and "all current" prints {}. So Ok is false for an error object or for output that is
+# not JSON at all - never read as "all current". The JSON is cut out between the first { and the
+# last } because Invoke-NativeCapture merges stderr into the same text.
+function ConvertFrom-NpmOutdatedJson {
+    param([string]$Text)
+    $failed = [pscustomobject]@{ Ok = $false; Packages = @() }
+    if (-not $Text) { return $failed }
+    $start = $Text.IndexOf('{')
+    $end = $Text.LastIndexOf('}')
+    if ($start -lt 0 -or $end -lt $start) { return $failed }
+    try { $parsed = ConvertFrom-Json -InputObject $Text.Substring($start, $end - $start + 1) }
+    catch { return $failed }
+    if ($null -eq $parsed) { return $failed }
+    $packages = @()
+    foreach ($prop in $parsed.PSObject.Properties) {
+        $entry = $prop.Value
+        if ($null -eq $entry) { continue }
+        $latest = "$($entry.latest)"
+        if ($prop.Name -eq 'error' -and $null -ne $entry.code -and -not $latest) { return $failed }
+        if (-not $latest) { continue }
+        $packages += [pscustomobject]@{ Name = $prop.Name; Current = "$($entry.current)"; Latest = $latest
+                                        Location = "$($entry.location)" }
+    }
+    return [pscustomobject]@{ Ok = $true; Packages = $packages }
+}
+
+function Get-NpmGlobalOutdated {
+    $result = Invoke-NativeCapture { npm outdated -g --json }
+    return (ConvertFrom-NpmOutdatedJson $result.Output)
+}
+
+# A package `npm link` (or `npm install -g <folder>`) put in the global tree: a link to someone's
+# working copy, which `npm outdated -g` lists and `npm install -g <pkg>@latest` would replace with
+# the registry copy (both measured on npm 11.20, macOS; `npm update -g` left the link alone). On
+# Windows npm makes that link a junction; either kind is a reparse point.
+function Test-NpmLinked {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $false }
+    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
 function Update-Npm {
     if (-not (Has-Command npm)) { return }
 
-    Write-Info "Updating global npm packages"
-    $code = Invoke-NativeNpm { npm update -g }
-    if ($code -ne 0) { Write-Warn "npm update -g failed; continuing" }
+    $outdated = Get-NpmGlobalOutdated
+    if (-not $outdated.Ok) {
+        if (Test-NpmNoGlobalDir) {
+            Write-Info "No global npm packages to update"
+            return
+        }
+        Write-Warn "Could not list outdated global npm packages (npm outdated failed); skipping"
+        return
+    }
+    $nodeDir = Get-NodeDir
+    $npmTargets = @()
+    foreach ($pkg in $outdated.Packages) {
+        if (Test-NpmNodeOwned -Name $pkg.Name -Location $pkg.Location -NodeDir $nodeDir) { continue }
+        if (Test-NpmLinked $pkg.Location) {
+            Write-Info "  Not updating $($pkg.Name): it is linked from a local folder (npm link)"
+            continue
+        }
+        $npmTargets += "$($pkg.Name)@latest"
+    }
+    if ($npmTargets.Count -eq 0) {
+        Write-Info "Global npm packages already current"
+        return
+    }
+
+    Write-Info "Updating global npm packages: $($npmTargets -join ' ')"
+    # $LASTEXITCODE, not the return value: Invoke-NativeNpm returns npm's output lines AND the
+    # code, so `$code -ne 0` on that array was true whenever npm printed anything, and the old
+    # `npm update -g` here warned that it failed after every run that worked.
+    $null = Invoke-NativeNpm { npm install -g $npmTargets }
+    if ($LASTEXITCODE -ne 0) { Write-Warn "npm install -g failed; continuing" }
 }
 
 # No venv here, unlike macOS. macos-ai-tools.sh puts the document-pipeline deps in
@@ -1621,7 +1727,7 @@ function Show-Preflight {
     } else {
         Write-Host "  winget packages    : skipped (winget not installed)"
     }
-    if (Has-Command npm)    { Write-Host "  npm globals        : npm update -g" }
+    if (Has-Command npm)    { Write-Host "  npm globals        : npm install -g <package>@latest for each outdated package, except the Node installer's own npm and corepack (winget upgrades them with Node) and npm-linked folders" }
     else                    { Write-Host "  npm globals        : skipped (npm not installed)" }
     if (Has-Command python) { Write-Host "  pip packages       : upgrade pip, then every outdated package (pymupdf held below 2)" }
     else                    { Write-Host "  pip packages       : skipped (Python not installed)" }

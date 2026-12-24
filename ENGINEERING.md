@@ -102,7 +102,7 @@ tests/
   test_*.py                  # seventeen standalone executables — run one directly with python3
   NativeWrappers.Tests.ps1   # Pester; the only suite that needs real 5.1 to mean anything
   DesktopApps.Tests.ps1      # Pester; windows-update.ps1's wait before replacing a running app
-  NpmGlobals.Tests.ps1       # Pester; the npm installers run install -g <pkg>@latest (#153)
+  NpmGlobals.Tests.ps1       # Pester; the npm installers run install -g <pkg>@latest; the updater updates only outdated globals (#153)
   ConfirmStep.Tests.ps1      # Pester; end of input at the consent prompt is a no
 docs/
   desktop-ai-apps.md         # where each desktop AI app comes from, and how it stays current
@@ -424,13 +424,20 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
     outdated and when it failed (measured on npm 11.20: an unreachable registry exits 1 with
     empty stdout under `--parseable`), so the records decide, not the status.
 
-  **`windows-update.ps1` still runs a bare `npm update -g`.** Its rewrite is a separate draft PR
-  waiting for a Windows measurement (#184): there `npm.cmd` prefers
-  `<global prefix>\node_modules\npm` when it exists, so on a PC where someone ran
-  `npm install -g npm`, excluding npm would freeze the npm that runs.
+  **`windows-update.ps1`'s `Update-Npm` is the Windows half**, measured on Windows with npm
+  10.9.3 (#184, 2026-12-24). It reads `npm outdated -g --json`, because `--parseable`'s first
+  field is a path and a Windows path has a colon in it; a failure is an `{"error": …}` object on
+  stdout, never read as "all current". It skips reparse points (npm makes a junction for a link).
+  It skips npm and corepack **only when they are the Node installer's own**, under the folder
+  holding `node.exe`, which winget upgrades with Node: the Windows form of macOS's `npm_owner`.
+  `npm outdated -g` lists only what is under `npm prefix -g` (`%APPDATA%\npm`), and `npm.cmd`
+  runs `%APPDATA%\npm\node_modules\npm` when it exists, so an npm listed there (after
+  `npm install -g npm`) is the copy that runs, and is updated. With no global folder at all,
+  `npm outdated -g` prints an ENOENT error and exits -4058 (an empty folder gives `{}`, exit 0);
+  the updater checks `npm prefix -g` and says there is nothing to update instead of warning.
 
   `tests/test_homebrew_owns_npm.py` (bash, with the pre-#153 code as controls; `--rev 7b6d743`
-  reports the defect) and `tests/NpmGlobals.Tests.ps1` (Pester, the Windows installers) pin it.
+  reports the defect) and `tests/NpmGlobals.Tests.ps1` (Pester) pin it.
 
 ### `~/.default_venv`: a link to a versioned venv (macOS)
 

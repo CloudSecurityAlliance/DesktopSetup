@@ -290,11 +290,14 @@ claude update                   # Claude Code
 
 ```powershell
 # Windows
-winget upgrade --all; npm update -g; python -m pip install --upgrade pip; claude update
+winget upgrade --all; npm outdated -g; python -m pip install --upgrade pip; claude update
 ```
 
-On macOS, not `npm update -g`: npm and corepack come with Node, and with Homebrew's node@24
-that command installs a second npm over Homebrew's, one that never runs
+Then `npm install -g <package>@latest` for each package `npm outdated -g` lists. winget upgrades
+Node.js, and the npm and corepack inside it.
+
+Not `npm update -g`, on either platform: npm and corepack come with Node, and with Homebrew's
+node@24 that command installs a second npm over Homebrew's, one that never runs
 ([#153](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/153)).
 
 Note that doing it by hand skips the CSA layer entirely — no plugins, no MCP servers.
