@@ -424,15 +424,17 @@ auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Pyth
     outdated and when it failed (measured on npm 11.20: an unreachable registry exits 1 with
     empty stdout under `--parseable`), so the records decide, not the status.
 
-  **`windows-update.ps1`'s `Update-Npm` is the Windows half, NOT YET MEASURED ON WINDOWS**
-  (#184). It reads `npm outdated -g --json`, because `--parseable`'s first field is a path and a
-  Windows path has a colon in it; a failure is an `{"error": …}` object on stdout with the same
-  exit 1. It skips reparse points (npm makes a junction for a link) and, for now, npm and
-  corepack **always** - unlike macOS, which updates them when npm owns them. Open before it
-  merges: `npm.cmd` prefers `<global prefix>\node_modules\npm` when it exists, so on a PC where
-  someone ran `npm install -g npm`, excluding npm would freeze the npm that runs (the same
-  "whoever owns npm updates it" question macOS answers with `npm_owner`); and `npm outdated -g`
-  exits 254 with ENOENT when the global directory does not exist yet.
+  **`windows-update.ps1`'s `Update-Npm` is the Windows half**, measured on Windows with npm
+  10.9.3 (#184, 2026-12-24). It reads `npm outdated -g --json`, because `--parseable`'s first
+  field is a path and a Windows path has a colon in it; a failure is an `{"error": …}` object on
+  stdout, never read as "all current". It skips reparse points (npm makes a junction for a link).
+  It skips npm and corepack **only when they are the Node installer's own**, under the folder
+  holding `node.exe`, which winget upgrades with Node: the Windows form of macOS's `npm_owner`.
+  `npm outdated -g` lists only what is under `npm prefix -g` (`%APPDATA%\npm`), and `npm.cmd`
+  runs `%APPDATA%\npm\node_modules\npm` when it exists, so an npm listed there (after
+  `npm install -g npm`) is the copy that runs, and is updated. With no global folder at all,
+  `npm outdated -g` prints an ENOENT error and exits -4058 (an empty folder gives `{}`, exit 0);
+  the updater checks `npm prefix -g` and says there is nothing to update instead of warning.
 
   `tests/test_homebrew_owns_npm.py` (bash, with the pre-#153 code as controls; `--rev 7b6d743`
   reports the defect) and `tests/NpmGlobals.Tests.ps1` (Pester) pin it.

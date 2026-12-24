@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T02:54Z"
+$ScriptVersion = "2026-12-24T20:40Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1434,15 +1434,36 @@ function Update-Winget {
     }
 }
 
-# The Node.js installer owns npm (#153), as Homebrew's node@24 does on macOS. npm and corepack
-# ship with Node - OpenJS.NodeJS.LTS puts them under Program Files\nodejs, and winget upgrades
-# them with Node - so npm updates only what npm itself installed, the rule macos-update.sh
-# follows. A bare `npm update -g` included npm whenever the global tree held a copy of it. On
-# macOS that installed a second npm that never runs; whether Windows can get into the same state
-# is not measured yet (#153 lists the checks), and the rule does not depend on the answer.
+# npm and corepack are left alone only when they are the Node.js installer's own copies (#153),
+# the ownership rule macos-update.sh follows for Homebrew's node@24. Those live beside node.exe
+# (Program Files\nodejs), and winget upgrades them with Node. Measured on Windows (#184,
+# 2026-12-24, npm 10.9.3): `npm outdated -g` lists only what is under `npm prefix -g`
+# (%APPDATA%\npm), and npm.cmd runs %APPDATA%\npm\node_modules\npm when that exists. So an npm
+# listed there, after someone ran `npm install -g npm`, is the copy that runs, and skipping it
+# would freeze it. With no location, or no node.exe to compare with, it is left alone, as before.
 function Test-NpmNodeOwned {
-    param([string]$Name)
-    return ($Name -eq 'npm' -or $Name -eq 'corepack')
+    param([string]$Name, [string]$Location, [string]$NodeDir)
+    if ($Name -ne 'npm' -and $Name -ne 'corepack') { return $false }
+    if (-not $Location -or -not $NodeDir) { return $true }
+    $root = $NodeDir.TrimEnd('\', '/') + '\'
+    return $Location.Replace('/', '\').StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# The folder holding the node.exe on PATH, or '' when there is none.
+function Get-NodeDir {
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $node) { return '' }
+    return (Split-Path -Parent $node.Source)
+}
+
+# True when npm's global folder does not exist yet: a person who never installed a global
+# package. Measured on Windows (#184, npm 10.9.3): `npm outdated -g` then prints an ENOENT error
+# object and exits -4058, while an empty folder gives {} and exit 0. That is nothing to update,
+# not a failure, and must not warn on every run.
+function Test-NpmNoGlobalDir {
+    $prefix = Invoke-NativeOutput { npm prefix -g }
+    $prefix = "$(@($prefix) | Select-Object -First 1)".Trim()
+    return [bool]($prefix -and -not (Test-Path -LiteralPath $prefix))
 }
 
 # `npm outdated -g --json`, read: Ok, and Packages (Name, Current, Latest). JSON rather than the
@@ -1497,12 +1518,17 @@ function Update-Npm {
 
     $outdated = Get-NpmGlobalOutdated
     if (-not $outdated.Ok) {
+        if (Test-NpmNoGlobalDir) {
+            Write-Info "No global npm packages to update"
+            return
+        }
         Write-Warn "Could not list outdated global npm packages (npm outdated failed); skipping"
         return
     }
+    $nodeDir = Get-NodeDir
     $npmTargets = @()
     foreach ($pkg in $outdated.Packages) {
-        if (Test-NpmNodeOwned $pkg.Name) { continue }
+        if (Test-NpmNodeOwned -Name $pkg.Name -Location $pkg.Location -NodeDir $nodeDir) { continue }
         if (Test-NpmLinked $pkg.Location) {
             Write-Info "  Not updating $($pkg.Name): it is linked from a local folder (npm link)"
             continue
@@ -1701,7 +1727,7 @@ function Show-Preflight {
     } else {
         Write-Host "  winget packages    : skipped (winget not installed)"
     }
-    if (Has-Command npm)    { Write-Host "  npm globals        : npm install -g <package>@latest for each outdated package, except npm and corepack (Node's own; winget upgrades them with Node) and npm-linked folders" }
+    if (Has-Command npm)    { Write-Host "  npm globals        : npm install -g <package>@latest for each outdated package, except the Node installer's own npm and corepack (winget upgrades them with Node) and npm-linked folders" }
     else                    { Write-Host "  npm globals        : skipped (npm not installed)" }
     if (Has-Command python) { Write-Host "  pip packages       : upgrade pip, then every outdated package (pymupdf held below 2)" }
     else                    { Write-Host "  pip packages       : skipped (Python not installed)" }

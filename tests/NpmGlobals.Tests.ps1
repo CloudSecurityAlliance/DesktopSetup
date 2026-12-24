@@ -1,16 +1,15 @@
 # Pester tests for #153 on Windows: npm updates only what npm installed. The installers run
 # `npm install -g <pkg>@latest` and never `npm update -g <pkg>`; windows-update.ps1's Update-Npm
-# lists the outdated globals, drops npm, corepack and npm-linked junctions, and installs the rest
-# @latest. The macOS half, and the measured cause, are in tests/test_homebrew_owns_npm.py.
+# lists the outdated globals, drops the Node installer's own npm and corepack and npm-linked
+# junctions, and installs the rest @latest. The macOS half, and the measured cause, are in
+# tests/test_homebrew_owns_npm.py.
 #
 # What this proves, and what it does not. It locks down the DECISIONS: what is installed, what
-# is never touched, that `npm outdated -g --json` is read as measured on npm 11.20 (packages,
-# `{}`, and the `{"error": ...}` object a failure prints on stdout with the same exit 1 as
-# "something is outdated"), and that a failure is never reported as "already current". It does
-# NOT prove what npm on a real Windows machine prints, whether npm is in its global tree there
-# (and so whether excluding it is right - npm.cmd prefers a global copy when one exists), or
-# that Invoke-NativeCapture's merged stderr leaves the JSON readable. Those are the measurements
-# this change's draft PR lists, for a Windows session (#184).
+# is never touched, that `npm outdated -g --json` is read as measured (packages, `{}`, and the
+# `{"error": ...}` object a failure prints on stdout), that a failure is never reported as
+# "already current", and that a missing global folder is not a failure. The shapes were measured
+# on npm 11.20 (macOS) and npm 10.9.3 (Windows, #184, 2026-12-24). A green run here is still not
+# a Windows run of the updater.
 #
 # npm is a PowerShell function defined for the duration, which takes precedence over npm.cmd, so
 # a runner's real npm is never called. Functions are loaded out of the shipping scripts through
@@ -65,6 +64,7 @@ BeforeAll {
             $global:LASTEXITCODE = $global:NpmOutdatedExit
             return
         }
+        if ($flat[0] -eq 'prefix') { Write-Output $global:NpmPrefix; $global:LASTEXITCODE = 0; return }
         # What a real install or update prints. It matters: a caller that treats
         # Invoke-NativeNpm's return value as the exit code sees these lines too.
         if ($flat[0] -eq 'install' -or $flat[0] -eq 'update') { Write-Output 'changed 2 packages in 3s' }
@@ -73,12 +73,18 @@ BeforeAll {
     }
 
     function script:Reset-FakeNpm {
-        param([string]$Outdated = '{}', [int]$OutdatedExit = 0, [int]$InstallExit = 0)
+        # -Prefix is what `npm prefix -g` answers: by default a folder that exists.
+        param([string]$Outdated = '{}', [int]$OutdatedExit = 0, [int]$InstallExit = 0,
+              [string]$Prefix = $PSScriptRoot)
         $global:NpmCalls = @()
         $global:NpmOutdatedText = $Outdated
         $global:NpmOutdatedExit = $OutdatedExit
         $global:NpmInstallExit = $InstallExit
+        $global:NpmPrefix = $Prefix
     }
+
+    # Where the Node.js installer puts node.exe, npm and corepack.
+    $script:NodeDir = 'C:\Program Files\nodejs'
 
     # `npm outdated -g --json`, in the shape npm 11.20 printed it (measured 2026-11-11 against a
     # throwaway prefix on macOS; the versions and paths here are illustrative): npm and corepack
@@ -91,10 +97,22 @@ BeforeAll {
   "@openai/codex": { "current": "0.50.0", "wanted": "0.60.0", "latest": "0.60.0", "dependent": "global", "location": "C:\\Users\\someone\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex" }
 }
 '@
+    # npm and corepack as the Node.js installer's own copies, beside node.exe.
     $script:OnlyNode = @'
 {
-  "npm": { "current": "11.6.2", "wanted": "11.6.4", "latest": "11.6.4", "dependent": "global", "location": "C:\\x" },
-  "corepack": { "current": "0.34.0", "wanted": "0.35.0", "latest": "0.35.0", "dependent": "global", "location": "C:\\y" }
+  "npm": { "current": "11.6.2", "wanted": "11.6.4", "latest": "11.6.4", "dependent": "global", "location": "C:\\Program Files\\nodejs\\node_modules\\npm" },
+  "corepack": { "current": "0.34.0", "wanted": "0.35.0", "latest": "0.35.0", "dependent": "global", "location": "C:\\Program Files\\nodejs\\node_modules\\corepack" }
+}
+'@
+    # Measured on Windows (#184, npm 10.9.3): with no global folder at all, `npm outdated -g
+    # --json` prints this (its path shortened here) and exits -4058.
+    $script:NoGlobalDir = @'
+{
+  "error": {
+    "code": "ENOENT",
+    "summary": "ENOENT: no such file or directory, lstat 'C:\\Users\\someone\\AppData\\Roaming\\npm'",
+    "detail": "This is related to npm not being able to find a file."
+  }
 }
 '@
     # Measured: an unreachable registry prints this on stdout and exits 1 - the same exit code
@@ -167,7 +185,7 @@ Describe 'windows-update.ps1: reading npm outdated -g --json' {
 Describe 'windows-update.ps1: Update-Npm' {
     BeforeAll {
         $source = "$PSScriptRoot/../scripts/windows-update.ps1"
-        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Update-Npm', 'Test-NpmNodeOwned'))) {
+        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Update-Npm', 'Test-NpmNodeOwned', 'Get-NodeDir'))) {
             . ([scriptblock]::Create($text))
         }
     }
@@ -175,16 +193,26 @@ Describe 'windows-update.ps1: Update-Npm' {
     BeforeEach {
         Mock Write-Info {}
         Mock Write-Warn {}
+        Mock Get-NodeDir { 'C:\Program Files\nodejs' }
     }
 
-    It 'installs every outdated global @latest in one call, and never npm or corepack' {
+    It 'installs every outdated global @latest in one call, never with npm update' {
         Reset-FakeNpm -Outdated $script:Mixed -OutdatedExit 1
         Update-Npm
         $installs = @($global:NpmCalls | Where-Object { $_ -like 'install *' })
-        $installs | Should -Be @('install -g wrangler@latest @openai/codex@latest')
+        $installs | Should -HaveCount 1
+        $installs[0] | Should -Match ' wrangler@latest @openai/codex@latest$'
         $global:NpmCalls | Where-Object { $_ -like 'update*' } | Should -BeNullOrEmpty
-        $global:NpmCalls | Where-Object { $_ -match '(^| )(npm|corepack)@' } | Should -BeNullOrEmpty
         Should -Invoke Write-Warn -Times 0 -Exactly
+    }
+
+    It "updates an npm and corepack in npm's global folder: they are the copies npm.cmd runs" {
+        # $script:Mixed's npm and corepack are under %APPDATA%\npm, where `npm install -g npm`
+        # puts them. Skipping them there would freeze the npm that runs.
+        Reset-FakeNpm -Outdated $script:Mixed -OutdatedExit 1
+        Update-Npm
+        @($global:NpmCalls | Where-Object { $_ -like 'install *' }) |
+            Should -Be @('install -g npm@latest corepack@latest wrangler@latest @openai/codex@latest')
     }
 
     It 'asks npm in the JSON form it reads' {
@@ -193,11 +221,28 @@ Describe 'windows-update.ps1: Update-Npm' {
         $global:NpmCalls[0] | Should -Be 'outdated -g --json'
     }
 
-    It 'changes nothing, and says so, when only npm and corepack are outdated' {
+    It "changes nothing, and says so, when only the Node installer's npm and corepack are outdated" {
         Reset-FakeNpm -Outdated $script:OnlyNode -OutdatedExit 1
         Update-Npm
         @($global:NpmCalls) | Should -Be @('outdated -g --json')
         Should -Invoke Write-Info -Times 1 -Exactly -ParameterFilter { $Message -match 'already current' }
+    }
+
+    It 'leaves npm and corepack alone when there is no node.exe to compare their location with' {
+        Mock Get-NodeDir { '' }
+        Reset-FakeNpm -Outdated $script:Mixed -OutdatedExit 1
+        Update-Npm
+        @($global:NpmCalls | Where-Object { $_ -like 'install *' }) |
+            Should -Be @('install -g wrangler@latest @openai/codex@latest')
+    }
+
+    It "says there is nothing to update, and never warns, when npm's global folder does not exist" {
+        $missing = Join-Path $PSScriptRoot ('no-such-prefix-' + [guid]::NewGuid())
+        Reset-FakeNpm -Outdated $script:NoGlobalDir -OutdatedExit -4058 -Prefix $missing
+        Update-Npm
+        Should -Invoke Write-Warn -Times 0 -Exactly
+        Should -Invoke Write-Info -Times 1 -Exactly -ParameterFilter { $Message -match 'No global npm packages' }
+        $global:NpmCalls | Where-Object { $_ -like 'install *' } | Should -BeNullOrEmpty
     }
 
     It 'changes nothing when nothing is outdated' {
@@ -210,7 +255,7 @@ Describe 'windows-update.ps1: Update-Npm' {
     It "warns, and never claims 'already current', when npm outdated failed" {
         Reset-FakeNpm -Outdated $script:Failed -OutdatedExit 1
         Update-Npm
-        @($global:NpmCalls) | Should -Be @('outdated -g --json')
+        $global:NpmCalls | Where-Object { $_ -like 'install *' } | Should -BeNullOrEmpty
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'Could not list' }
         Should -Invoke Write-Info -Times 0 -Exactly -ParameterFilter { $Message -match 'already current' }
     }
@@ -240,7 +285,8 @@ Describe 'windows-update.ps1: Update-Npm' {
         Mock Test-NpmLinked { $true } -ParameterFilter { $Path -like '*\wrangler' }
         Reset-FakeNpm -Outdated $script:Mixed -OutdatedExit 1
         Update-Npm
-        @($global:NpmCalls | Where-Object { $_ -like 'install *' }) | Should -Be @('install -g @openai/codex@latest')
+        @($global:NpmCalls | Where-Object { $_ -like 'install *' }) |
+            Should -Be @('install -g npm@latest corepack@latest @openai/codex@latest')
         Should -Invoke Write-Info -Times 1 -Exactly -ParameterFilter { $Message -match 'Not updating wrangler' }
     }
 
@@ -260,6 +306,34 @@ function Update-Npm {
         Update-Npm
         $global:NpmCalls | Should -Contain 'update -g'
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'failed' }
+    }
+}
+
+Describe 'windows-update.ps1: Test-NpmNodeOwned' {
+    BeforeAll {
+        $source = "$PSScriptRoot/../scripts/windows-update.ps1"
+        foreach ($text in (Get-FunctionClosure -Path $source -Roots @('Test-NpmNodeOwned'))) {
+            . ([scriptblock]::Create($text))
+        }
+    }
+
+    It 'is true for npm and corepack beside node.exe, whatever the case or the slashes' {
+        Test-NpmNodeOwned -Name npm -Location 'C:\Program Files\nodejs\node_modules\npm' -NodeDir 'C:\Program Files\nodejs' | Should -BeTrue
+        Test-NpmNodeOwned -Name corepack -Location 'c:/program files/NODEJS/node_modules/corepack' -NodeDir 'C:\Program Files\nodejs\' | Should -BeTrue
+    }
+
+    It "is false for an npm in npm's global folder, and for a folder that only starts with Node's name" {
+        Test-NpmNodeOwned -Name npm -Location 'C:\Users\someone\AppData\Roaming\npm\node_modules\npm' -NodeDir 'C:\Program Files\nodejs' | Should -BeFalse
+        Test-NpmNodeOwned -Name npm -Location 'C:\Program Files\nodejs2\node_modules\npm' -NodeDir 'C:\Program Files\nodejs' | Should -BeFalse
+    }
+
+    It 'is false for any other package, even beside node.exe' {
+        Test-NpmNodeOwned -Name wrangler -Location 'C:\Program Files\nodejs\node_modules\wrangler' -NodeDir 'C:\Program Files\nodejs' | Should -BeFalse
+    }
+
+    It 'is true for npm and corepack when either side is unknown: they are left alone, as before' {
+        Test-NpmNodeOwned -Name npm -Location '' -NodeDir 'C:\Program Files\nodejs' | Should -BeTrue
+        Test-NpmNodeOwned -Name corepack -Location 'C:\x' -NodeDir '' | Should -BeTrue
     }
 }
 
