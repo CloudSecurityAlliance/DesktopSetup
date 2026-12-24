@@ -71,8 +71,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -222,7 +226,9 @@ def run_state(call: str, *, brew_casks: tuple[str, ...] = (), bundle_id: str = "
         pkg_info = pkg_files = ""
         if receipt is not None:
             volume_sub, location, app = receipt
-            volume = str(pathlib.Path(root, volume_sub)) + "/"
+            # as_posix: the volume goes into a printf FORMAT below, where a Windows host's
+            # C:\Users\... had its backslashes read as escapes (#163). The same path on POSIX.
+            volume = pathlib.Path(root, volume_sub).as_posix() + "/"
             pkg_info = f"package-id: com.microsoft.m365copilot\\nversion: 153.0\\nvolume: {volume}\\nlocation: {location}\\n"
             pkg_files = f"{app}\\n{app}/Contents\\n{app}/Contents/MacOS\\n"
             if receipt_app_exists:
@@ -258,7 +264,8 @@ pkgutil() {{
 echo "CSA_TEST_RESULT=[$({call})]"
 """
         out = run_bash(script)
-        out = out.replace(root, "<root>")
+        # Both spellings of the root: on a Windows host the receipt's is C:/... (above).
+        out = out.replace(root, "<root>").replace(pathlib.Path(root).as_posix(), "<root>")
     finally:
         shutil.rmtree(root, ignore_errors=True)
     match = re.search(r"CSA_TEST_RESULT=\[(.*)\]", out)
@@ -297,7 +304,9 @@ def run_install(*, migrate: bool, running: bool = False, receipt: bool = True,
         pkg_info = pkg_files = ""
         if migrate and receipt:
             bundle.mkdir(parents=True)
-            pkg_info = f"package-id: com.microsoft.m365copilot\\nvolume: {root}/vol/\\nlocation: Applications\\n"
+            # as_posix, as in run_state: a printf format, and the path ps reports must match (#163).
+            pkg_info = (f"package-id: com.microsoft.m365copilot\\nvolume: {pathlib.Path(root).as_posix()}/vol/"
+                        "\\nlocation: Applications\\n")
             pkg_files = "Copilot.app\\nCopilot.app/Contents\\n"
         calls = pathlib.Path(root, "calls")
         calls.write_text("", encoding="utf-8")
@@ -318,7 +327,7 @@ CALLS='{calls}'
 log() {{ echo "$*" >> "$CALLS"; }}
 csa_todo_add() {{ log "todo"; return 0; }}
 id() {{ echo 501; }}
-ps() {{ if [[ '{int(running)}' == 1 ]]; then echo '{bundle}/Contents/MacOS/Copilot'; fi; }}
+ps() {{ if [[ '{int(running)}' == 1 ]]; then echo '{bundle.as_posix()}/Contents/MacOS/Copilot'; fi; }}
 sleep() {{ :; }}
 sysctl() {{ echo 1; }}
 sw_vers() {{ echo 26.1; }}

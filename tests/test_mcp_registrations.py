@@ -65,6 +65,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+# main() skips on Windows, but module-level tables name signal.SIGHUP, which Windows lacks, so
+# the run crashed at import there before main() could say so. Decide first (#163).
+if sys.platform == "win32" and __name__ == "__main__":
+    print("skipped: these fixtures need POSIX symlinks and /bin/sh (Windows: #184, Task 1W)")
+    sys.exit(77)
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(os.environ.get("CSA_TEST_REGISTRATIONS_PY")
               or ROOT / "scripts" / "csa-mcp-registrations.py")

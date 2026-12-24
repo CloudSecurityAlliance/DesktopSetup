@@ -209,7 +209,7 @@ if command -v pwsh >/dev/null; then
 
   step "PSScriptAnalyzer"
   check pwsh -NoProfile -c '
-    if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Write-Host "    skipped (Install-Module PSScriptAnalyzer -Scope CurrentUser)"; exit 0 }
+    if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Write-Host "    skipped (Install-Module PSScriptAnalyzer -Scope CurrentUser)"; exit 77 }
     $r = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error
     if ($r) { $r | Format-Table -AutoSize; exit 1 }
     Write-Host "    no errors"'
@@ -219,12 +219,30 @@ if command -v pwsh >/dev/null; then
     # 5.7.1 specifically — see the note in .github/workflows/lint.yml. Matching CI matters
     # more than being current: Pester 6 aborts the whole run under Windows PowerShell 5.1.
     if (-not (Get-Module -ListAvailable Pester | Where-Object Version -eq 5.7.1)) {
-      Write-Host "    skipped (Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser)"; exit 0 }
+      Write-Host "    skipped (Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser)"; exit 77 }
     Remove-Module Pester -Force -ErrorAction SilentlyContinue
     Import-Module Pester -RequiredVersion 5.7.1
     $c = New-PesterConfiguration
     $c.Run.Path = "tests"; $c.Run.Exit = $true; $c.Output.Verbosity = "Normal"
     Invoke-Pester -Configuration $c'
+
+  # CI's Windows job runs the suite under Windows PowerShell 5.1 too, the runtime the scripts
+  # target, and the only place its native-stderr behaviour is exercised; on a Windows host this
+  # does the same. 5.1 sees only its own module folders, so Pester 5.7.1 installed for pwsh 7
+  # (Documents\PowerShell\Modules) is found there as well. Run from Git Bash, so the `sh` the
+  # wrapper tests call is on PATH; from a bare powershell.exe they fail for want of it (#163).
+  if command -v powershell.exe >/dev/null; then
+    step "Pester under Windows PowerShell 5.1"
+    check powershell.exe -NoProfile -Command '
+      $m = Get-Module -ListAvailable Pester | Where-Object Version -eq 5.7.1 | Select-Object -First 1
+      $p = if ($m) { $m.Path } else { Join-Path ([Environment]::GetFolderPath("MyDocuments")) "PowerShell\Modules\Pester\5.7.1\Pester.psd1" }
+      if (-not (Test-Path -LiteralPath $p)) {
+        Write-Host "    skipped (Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser, from powershell.exe)"; exit 77 }
+      Import-Module $p
+      $c = New-PesterConfiguration
+      $c.Run.Path = "tests"; $c.Run.Exit = $true; $c.Output.Verbosity = "Normal"
+      Invoke-Pester -Configuration $c'
+  fi
 else
   printf '\n\033[33m==> powershell checks skipped — brew install powershell\033[0m\n'
 fi

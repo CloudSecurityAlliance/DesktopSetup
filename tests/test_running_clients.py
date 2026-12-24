@@ -56,8 +56,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -420,17 +424,22 @@ def main() -> int:
 
     # A $HOME that is a symlink: lsof reports the resolved path. On macOS the temporary directory
     # is itself under /var -> /private/var, so this is the real shape, not only the test's.
-    links = tempfile.mkdtemp(prefix="csa-home-")
-    try:
-        real = pathlib.Path(links, "real")
-        (real / ".local").mkdir(parents=True)
-        link = pathlib.Path(links, "link")
-        link.symlink_to(real)
-        image = os.path.realpath(real) + "/.local/share/claude/versions/2.1.322"
-        got = clients([("700", "1", "claude", image, "")], home=str(link))
-        check(got == ["Claude Code"], f"a symlinked $HOME still finds Claude Code at its resolved path ({got})")
-    finally:
-        shutil.rmtree(links, ignore_errors=True)
+    # Not on a Windows host: realpath gives a C: path with backslashes, which the case then
+    # joins to "/.local/...", so it failed there for a reason that is not the script's (#163).
+    if os.name == "nt":
+        print("    not run  a symlinked $HOME (needs POSIX paths; CI runs it)")
+    else:
+        links = tempfile.mkdtemp(prefix="csa-home-")
+        try:
+            real = pathlib.Path(links, "real")
+            (real / ".local").mkdir(parents=True)
+            link = pathlib.Path(links, "link")
+            link.symlink_to(real)
+            image = os.path.realpath(real) + "/.local/share/claude/versions/2.1.322"
+            got = clients([("700", "1", "claude", image, "")], home=str(link))
+            check(got == ["Claude Code"], f"a symlinked $HOME still finds Claude Code at its resolved path ({got})")
+        finally:
+            shutil.rmtree(links, ignore_errors=True)
 
     r = run(MEASURED, "running_ai_clients")
     check(r.rc == 0 and "-d txt" in r.log and "-u 501" in r.log and "-Fpn" in r.log
@@ -536,6 +545,10 @@ def main() -> int:
     if failures:
         print(f"FAIL: {len(failures)} check(s) failed")
         return 1
+    # A Windows host always leaves cases not run (above), so it says so with 77, not a pass (#163).
+    if os.name == "nt":
+        print("the running-client checks that ran passed; exiting 77 for the ones that did not")
+        return 77
     print("all running-client checks passed")
     return 0
 

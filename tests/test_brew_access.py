@@ -19,6 +19,13 @@ import subprocess
 import sys
 import tempfile
 
+# Before anything at module level runs: this test needs /bin/bash, `id`, sudo and chown, and on
+# a Windows host it crashed at import instead of saying it cannot run there. CI's Linux and macOS
+# jobs run it (#163).
+if os.name == "nt" and __name__ == "__main__":
+    print("skipped: needs /bin/bash, id, sudo and chown; CI's Linux and macOS jobs run it")
+    sys.exit(77)
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 STEP = {"macos-ai-tools.sh": "install_homebrew", "macos-work-tools.sh": "install_homebrew",
         "macos-update.sh": "update_brew"}
@@ -187,7 +194,8 @@ MUTATIONS = (
 
 
 def main() -> int:
-    if os.geteuid() == 0:
+    # hasattr: Windows has no geteuid, and these cases only read the scripts' text (#163).
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
         print("FAIL: run this as an ordinary user; root can write to every folder")
         return 1
     texts = {n: (SCRIPTS / n).read_text(encoding="utf-8") for n in STEP}

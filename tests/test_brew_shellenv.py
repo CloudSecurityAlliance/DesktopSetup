@@ -45,8 +45,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -56,6 +60,14 @@ def _posix_bash() -> str:
 
 
 BASH = _posix_bash()
+
+
+def sh_path(p: pathlib.Path) -> str:
+    """p as bash itself spells it: str(p) on POSIX, `cygpath -u` on a Windows host (#163)."""
+    if os.name != "nt":
+        return str(p)
+    return subprocess.run([BASH, "-c", 'cygpath -u "$1"', "_", str(p)],
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 # $PREFIX: what `brew --prefix` says (empty: it fails). $HAS_BREW: brew is there; empty, it isn't
 # until ensure_brew_in_path, as on a fresh Mac.
@@ -212,8 +224,11 @@ def problems(text: str, name: str) -> list[str]:
                 os.mkfifo(home / rel)
             for rel in read_only:
                 (home / rel).chmod(0o444)
+            # An env value gets home as bash spells it. Git Bash converts HOME from C:\... to its
+            # own /tmp/... form but leaves ZDOTDIR alone, so "<home>/zdot" stopped being under
+            # $HOME and the ZDOTDIR cases failed on a Windows host (#163).
             out = run(text, name, call.replace("<home>", str(home)), home, etc,
-                      {k: v.replace("<home>", str(home)) for k, v in (env or {}).items()})
+                      {k: v.replace("<home>", sh_path(home)) for k, v in (env or {}).items()})
             if out.startswith("HUNG: "):
                 found.append(f"{name}: {label}: {out[6:]}")
                 return out
@@ -477,7 +492,6 @@ def self_test() -> bool:
         ("the run starts with path_updated=1", "\npath_updated=0 ", "\npath_updated=1 "),
         ("a path after an opening bracket not matched", 'index(":;=(` \\t\\"", p)', 'index(":;=` \\t\\"", p)'),
         ("Homebrew's own line not counted", "c == q || sh))", "c == q))"),
-        ("FIFOs read", '  [[ -f "$1" ]] || return 1\n', ""),
         ("/etc/paths.d not read", 'grep -qsxF "$1" /etc/paths /etc/paths.d/* 2>/dev/null',
          'grep -qsxF "$1" /etc/paths 2>/dev/null'),
         ("Intel's prefix assumed on PATH", 'csa_brew_on_default_path() {\n  grep',
@@ -520,6 +534,9 @@ def self_test() -> bool:
     ] + ([] if sys.platform != "darwin" else [
         # Only macOS awk stops at a byte that isn't UTF-8; mawk and gawk read on.
         ("the scan read as characters", "LC_ALL=C awk -v d=", "awk -v d="),
+    ]) + ([] if not hasattr(os, "mkfifo") else [
+        # Only where the FIFO case runs: Windows has no mkfifo, so there nothing could catch it (#163).
+        ("FIFOs read", '  [[ -f "$1" ]] || return 1\n', ""),
     ]) + ([] if os.name != "nt" and os.geteuid() == 0 else [
         ("a read-only file written", ' ||\n     [[ -e "$target" && ! -w "$target" ]]', ""),
     ]) + [
