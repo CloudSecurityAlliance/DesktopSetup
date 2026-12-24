@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T02:48Z"
+$ScriptVersion = "2026-12-24T02:54Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1539,13 +1539,14 @@ function Update-Python {
         Write-Host "  All pip packages are up to date"
     }
     if ($names.Count -gt 0) {
+        # Passed as -c, never through PIP_CONSTRAINT: setting that replaced any constraints the
+        # person had set there themselves, and pip splits it on spaces, so a temp folder under
+        # "C:\Users\Jane Doe" broke it. pip applies -c on top of PIP_CONSTRAINT (measured, pip
+        # 25.3: a -c and a PIP_CONSTRAINT that contradict each other conflict).
         $constraint = $null
-        $hadConstraint = Test-Path env:PIP_CONSTRAINT
-        $oldConstraint = $env:PIP_CONSTRAINT
         try {
             $constraint = [System.IO.Path]::GetTempFileName()
             [System.IO.File]::WriteAllLines($constraint, [string[]]@($CsaDocPyDeps | Where-Object { $_ -match '[<>=!~]' }))
-            $env:PIP_CONSTRAINT = $constraint
         } catch {
             Write-Warn "Could not create a pip constraints file; upgrading without one"
             $constraint = $null
@@ -1553,11 +1554,14 @@ function Update-Python {
         try {
             foreach ($pkg in $names) {
                 Write-Info "  Upgrading $pkg"
-                $null = Invoke-NativeQuiet { python -m pip install --upgrade $pkg }
+                if ($constraint) {
+                    $null = Invoke-NativeQuiet { python -m pip install --upgrade -c $constraint $pkg }
+                } else {
+                    $null = Invoke-NativeQuiet { python -m pip install --upgrade $pkg }
+                }
                 if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to upgrade $pkg; continuing" }
             }
         } finally {
-            if ($hadConstraint) { $env:PIP_CONSTRAINT = $oldConstraint } else { Remove-Item env:PIP_CONSTRAINT -ErrorAction SilentlyContinue }
             if ($constraint) { Remove-Item -LiteralPath $constraint -ErrorAction SilentlyContinue }
         }
     }

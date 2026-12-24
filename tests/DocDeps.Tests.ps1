@@ -32,8 +32,10 @@ Describe '<_>: the pymupdf pin' -ForEach @('windows-ai-tools.ps1', 'windows-upda
             param([scriptblock]$Call)
             $text = "$Call".Trim()
             $pkg = (Get-Variable -Name pkg -Scope 2 -ErrorAction SilentlyContinue).Value
-            $pin = if ($env:PIP_CONSTRAINT -and (Test-Path -LiteralPath $env:PIP_CONSTRAINT)) { (Get-Content -LiteralPath $env:PIP_CONSTRAINT) -join ';' } else { '' }
-            $script:Calls += [pscustomobject]@{ Text = $text; Pkg = $pkg; Pin = $pin }
+            # The file a `-c $constraint` names, read while the call runs.
+            $file = if ($text -match '-c \$constraint') { (Get-Variable -Name constraint -Scope 2 -ErrorAction SilentlyContinue).Value }
+            $pin = if ($file -and (Test-Path -LiteralPath $file)) { (Get-Content -LiteralPath $file) -join ';' } else { '' }
+            $script:Calls += [pscustomobject]@{ Text = $text; Pkg = $pkg; Pin = $pin; Env = $env:PIP_CONSTRAINT }
             $global:LASTEXITCODE = 0
             if ($text -match 'list --outdated') { return $script:Outdated }
             if ($text -match 'pip list --format=json') {
@@ -97,14 +99,15 @@ Describe '<_>: the pymupdf pin' -ForEach @('windows-ai-tools.ps1', 'windows-upda
         $script:Todos | Should -Match '^44\|Remove what pymupdf 2 left in python: onnxruntime'
     }
 
-    It 'upgrades everything else under the pin, and puts PIP_CONSTRAINT back' {
+    It 'upgrades everything else under the pin, and keeps the person''s own PIP_CONSTRAINT in force' {
         if ($script:File -ne 'windows-update.ps1') { Set-ItResult -Skipped -Because 'only the update script upgrades other packages'; return }
         $env:PIP_CONSTRAINT = 'C:\mine.txt'
         $script:Outdated = '[{"name":"PyMuPDF","version":"1.28.2","latest_version":"2.3.0"},{"name":"requests","version":"2.31","latest_version":"2.33"}]'
         Update-Python
-        $up = @($script:Calls | Where-Object { $_.Text -match 'install --upgrade \$pkg' })
+        $up = @($script:Calls | Where-Object { $_.Text -match 'install --upgrade (-c \$constraint )?\$pkg' })
         @($up | ForEach-Object Pkg) | Should -Be @('requests')
         $up[0].Pin | Should -Be 'pymupdf>=1.24.3,<2'
+        $up[0].Env | Should -Be 'C:\mine.txt'
         @($script:Calls | Where-Object Text -match "install --upgrade 'pymupdf>=1.24.3,<2'").Count | Should -Be 1
         $env:PIP_CONSTRAINT | Should -Be 'C:\mine.txt'
     }
