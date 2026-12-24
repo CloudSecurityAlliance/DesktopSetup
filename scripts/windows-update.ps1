@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-22T16:22Z"
+$ScriptVersion = "2026-12-24T02:54Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1446,6 +1446,54 @@ function Update-Npm {
 # ~/.default_venv because brew's python3 is PEP 668 externally-managed; the winget Python is
 # not, so windows-ai-tools.ps1 installs them straight into it and there is no second
 # environment to refresh.
+# The document-pipeline preflight deps, pinned as macOS pins CSA_DOC_PY_DEPS: pymupdf 2.x requires
+# onnxruntime, pymupdf-layout and pymupdf4llm unconditionally, and onnxruntime's official Windows
+# builds send Microsoft telemetry by default (only ORT_DISABLE_TELEMETRY=1 turns it off). 1.28.2
+# has no dependencies. Unlike macOS they go into the Python on PATH: Windows has no
+# ~/.default_venv. KEEP IN SYNC: $CsaDocPyDeps, Get-CsaPipPackages, Get-CsaMajorVersion and
+# Show-CsaPymupdfLeftovers are in windows-ai-tools.ps1 and windows-update.ps1.
+$CsaDocPyDeps = @('pyyaml', 'pymupdf>=1.24.3,<2')
+
+# What pip has in $Py: name -> version, names compared the way pip compares them (case-insensitive,
+# runs of -_. alike). Read from `pip list`, never by importing: importing pymupdf 2.x loads
+# onnxruntime. Empty when pip can't say.
+function Get-CsaPipPackages {
+    param([string]$Py)
+    $have = @{}
+    $raw = Invoke-NativeOutput { & $Py -m pip list --format=json --disable-pip-version-check }
+    if (-not $raw) { return $have }
+    try { $parsed = ($raw -join "`n") | ConvertFrom-Json } catch { return $have }
+    foreach ($p in @($parsed)) {
+        if ($p.name) { $have[(("$($p.name)" -replace '[-_.]+', '-').ToLowerInvariant())] = "$($p.version)" }
+    }
+    return $have
+}
+
+# The leading number of a version string; 0 when there is none.
+function Get-CsaMajorVersion {
+    param([string]$Version)
+    $m = [regex]::Match("$Version", '^\d+')
+    if ($m.Success) { return [int]$m.Value }
+    return 0
+}
+
+# What pymupdf 2.x brought in and pinning it below 2 leaves behind. Installing 1.x doesn't remove
+# them, and this never uninstalls anything itself - they may be the person's own - so it warns,
+# names them, and adds the exact command as a to-do. Only once pymupdf is below 2: while 2.x is
+# still there, removing what it requires would break it.
+function Show-CsaPymupdfLeftovers {
+    param([string]$Py, [hashtable]$Have)
+    if (-not $Have.ContainsKey('pymupdf') -or (Get-CsaMajorVersion $Have['pymupdf']) -ge 2) { return }
+    # Names to look for, never to install: a string, as macOS keeps them, so tests/test_python_pins.py
+    # still flags any install list that names onnxruntime.
+    $found = 'onnxruntime pymupdf-layout pymupdf4llm' -split ' ' | Where-Object { $Have.ContainsKey($_) }
+    $found = @($found)
+    if ($found.Count -eq 0) { return }
+    $names = $found -join ' '
+    Write-Warn "$Py still has $names, which pymupdf 2 brought in. onnxruntime's official Windows builds send Microsoft telemetry by default; nothing was uninstalled"
+    Add-CsaInternalTodo 44 "Remove what pymupdf 2 left in ${Py}: $names (onnxruntime sends Microsoft telemetry by default)" "$Py -m pip uninstall $names"
+}
+
 function Update-Python {
     if (-not (Has-Command python)) { return }
 
@@ -1455,24 +1503,70 @@ function Update-Python {
 
     Write-Info "Updating pip packages"
     $outdated = Invoke-NativeOutput { python -m pip list --outdated --format=json }
-    if (-not $outdated) { Write-Host "  All pip packages are up to date"; return }
 
+    # No early return when nothing is outdated: a pymupdf 2.x that is the latest release is not
+    # outdated, and still has to be replaced below.
     $names = @()
-    try {
-        $parsed = $outdated | ConvertFrom-Json
-        if ($parsed) { $names = @($parsed | ForEach-Object { $_.name }) }
-    } catch {
-        Write-Warn "could not read the outdated-package list; skipping pip package upgrades"
-        return
+    if ($outdated) {
+        try {
+            $parsed = $outdated | ConvertFrom-Json
+            if ($parsed) { $names = @($parsed | ForEach-Object { $_.name }) }
+        } catch {
+            Write-Warn "could not read the outdated-package list; skipping pip package upgrades"
+        }
     }
 
-    if ($names.Count -eq 0) { Write-Host "  All pip packages are up to date"; return }
-
-    foreach ($pkg in $names) {
-        Write-Info "  Upgrading $pkg"
-        $null = Invoke-NativeQuiet { python -m pip install --upgrade $pkg }
-        if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to upgrade $pkg; continuing" }
+    # pymupdf is held below 2 (see $CsaDocPyDeps): `pip list --outdated` reports 1.x against 2.x
+    # on every run, and upgrading it brought 2.x, with onnxruntime, into the Python
+    # windows-ai-tools.ps1 had just pinned. It is upgraded within the pin instead, and a 2.x
+    # already there is replaced. Every other upgrade runs under the same pin as a pip constraint,
+    # so something that depends on pymupdf can't bring 2.x back either.
+    $have = Get-CsaPipPackages 'python'
+    $pymupdfOutdated = @($names | Where-Object { (("$_" -replace '[-_.]+', '-').ToLowerInvariant()) -eq 'pymupdf' }).Count -gt 0
+    $names = @($names | Where-Object { (("$_" -replace '[-_.]+', '-').ToLowerInvariant()) -ne 'pymupdf' })
+    $pymupdfTwo = $have.ContainsKey('pymupdf') -and (Get-CsaMajorVersion $have['pymupdf']) -ge 2
+    if ($pymupdfTwo -or $pymupdfOutdated) {
+        if ($pymupdfTwo) {
+            Write-Info "  Replacing pymupdf $($have['pymupdf']) with 1.x: pymupdf 2 requires onnxruntime, which sends Microsoft telemetry by default"
+        } else {
+            Write-Info "  Upgrading pymupdf within 1.x: 2.x requires onnxruntime"
+        }
+        $null = Invoke-NativeQuiet { python -m pip install --upgrade 'pymupdf>=1.24.3,<2' }
+        if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to upgrade pymupdf within 1.x; continuing" }
     }
+
+    if ($names.Count -eq 0 -and -not ($pymupdfTwo -or $pymupdfOutdated)) {
+        Write-Host "  All pip packages are up to date"
+    }
+    if ($names.Count -gt 0) {
+        # Passed as -c, never through PIP_CONSTRAINT: setting that replaced any constraints the
+        # person had set there themselves, and pip splits it on spaces, so a temp folder under
+        # "C:\Users\Jane Doe" broke it. pip applies -c on top of PIP_CONSTRAINT (measured, pip
+        # 25.3: a -c and a PIP_CONSTRAINT that contradict each other conflict).
+        $constraint = $null
+        try {
+            $constraint = [System.IO.Path]::GetTempFileName()
+            [System.IO.File]::WriteAllLines($constraint, [string[]]@($CsaDocPyDeps | Where-Object { $_ -match '[<>=!~]' }))
+        } catch {
+            Write-Warn "Could not create a pip constraints file; upgrading without one"
+            $constraint = $null
+        }
+        try {
+            foreach ($pkg in $names) {
+                Write-Info "  Upgrading $pkg"
+                if ($constraint) {
+                    $null = Invoke-NativeQuiet { python -m pip install --upgrade -c $constraint $pkg }
+                } else {
+                    $null = Invoke-NativeQuiet { python -m pip install --upgrade $pkg }
+                }
+                if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to upgrade $pkg; continuing" }
+            }
+        } finally {
+            if ($constraint) { Remove-Item -LiteralPath $constraint -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Show-CsaPymupdfLeftovers 'python' (Get-CsaPipPackages 'python')
 }
 
 function Update-ClaudeCode {
@@ -1529,7 +1623,7 @@ function Show-Preflight {
     }
     if (Has-Command npm)    { Write-Host "  npm globals        : npm update -g" }
     else                    { Write-Host "  npm globals        : skipped (npm not installed)" }
-    if (Has-Command python) { Write-Host "  pip packages       : upgrade pip, then every outdated package" }
+    if (Has-Command python) { Write-Host "  pip packages       : upgrade pip, then every outdated package (pymupdf held below 2)" }
     else                    { Write-Host "  pip packages       : skipped (Python not installed)" }
     if (Has-Command claude) { Write-Host "  Claude Code        : claude update" }
     else                    { Write-Host "  Claude Code        : skipped (claude not installed)" }
