@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T22:05Z"
+$ScriptVersion = "2026-12-24T23:37Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1742,10 +1742,15 @@ function Show-Preflight {
 
     Write-Host "  Conversation history: kept for at least 90 days: set where nothing is set; a shorter period of your own is only raised if you say yes"
     Show-CsaHistoryPreview
-    Write-Host "  Plugin marketplaces: refresh registered, add accessible CSA repos"
-    Show-PluginsPreview
-    Write-Host "  CSA MCP server     : register $CSA_MCP_NAME if your GitHub account has CSA-Internal access"
-    Write-Host "                       sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
+    # Only with Claude Code, as macos-update.sh shows them (#229 item 2): Install-Plugins and
+    # Register-CSAMcpServer return at once without it, so a plan that named them promised a step
+    # the run never takes.
+    if (Has-Command claude) {
+        Write-Host "  Plugin marketplaces: refresh registered, add accessible CSA repos"
+        Show-PluginsPreview
+        Write-Host "  CSA MCP server     : register $CSA_MCP_NAME if your GitHub account has CSA-Internal access"
+        Write-Host "                       sign in with a free CSA account - https://cloudsecurityalliance.org/ (click 'Sign in or Sign Up')"
+    }
     # DERIVED, for the reason the marketplace line is. This plan named none of the four internal
     # servers while installing all four, so a person agreed to a list that omitted every one of
     # them. Enumerated from $CSA_INTERNAL_SETUPS so the plan and the run cannot disagree.
