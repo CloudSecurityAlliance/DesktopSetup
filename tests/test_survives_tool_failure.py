@@ -59,8 +59,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")

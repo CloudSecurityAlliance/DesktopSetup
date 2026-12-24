@@ -23,6 +23,12 @@ import tempfile
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 TOOL = "csa-history-retention.py"
 STEPS = ("macos-ai-tools.sh", "macos-update.sh")
+# What a Windows host cannot check, so it is not run there and the run exits 77, not 0 (#163):
+# POSIX mode bits, which mean nothing on Windows (who may read a file there is its ACL, still to
+# be measured: #184, G2W), and the macOS step, which needs /bin/bash. Pester checks the Windows
+# step (tests/HistoryRetention.Tests.ps1); CI's Linux and macOS jobs run all of this.
+MODES = os.name != "nt"
+BASH_STEPS = os.name != "nt"
 CLAUDE, GEMINI = ".claude/settings.json", ".gemini/settings.json"
 
 
@@ -44,8 +50,10 @@ class Home:
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in commands:
-            (self.bin / name).write_text("#!/bin/sh\n")
-            (self.bin / name).chmod(0o755)
+            # On Windows a command is found only with a PATHEXT extension, so a bare `claude`
+            # stub was invisible there and the tool saw no client installed (#163).
+            (self.bin / (name + (".cmd" if os.name == "nt" else ""))).write_text("#!/bin/sh\n")
+            (self.bin / (name + (".cmd" if os.name == "nt" else ""))).chmod(0o755)
         (self.root / TOOL).write_text(tools[TOOL], encoding="utf-8")
 
     def __enter__(self):
@@ -64,7 +72,15 @@ class Home:
         return json.loads((self.root / name).read_text(encoding="utf-8-sig"))
 
     def env(self, **more: str) -> dict:
-        return {"HOME": str(self.root), "USERPROFILE": str(self.root), "PATH": f"{self.bin}:/usr/bin:/bin",
+        # os.pathsep: Windows splits PATH on ";". SystemRoot and PATHEXT: a Windows process needs
+        # them to start, and to find a command by its extension (#163).
+        # TEMP and TMP: without them Windows' tempfile falls back to the working directory, and
+        # the tool's backup copies landed in the checkout. With them they go to the system temp
+        # folder, as they go to /tmp on POSIX.
+        keep = {k: os.environ[k] for k in ("SystemRoot", "PATHEXT", "TEMP", "TMP")
+                if os.name == "nt" and k in os.environ}
+        return {**keep, "HOME": str(self.root), "USERPROFILE": str(self.root),
+                "PATH": os.pathsep.join((str(self.bin), "/usr/bin", "/bin")),
                 "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(self.root / "system/settings.json"), **more}
 
     def tool(self, *args: str, **more: str):
@@ -101,7 +117,7 @@ def missing_values_are_set(tools):
         expect(code == 0 and out["Claude Code"][0] == out["Gemini CLI"][0] == "done", f"apply says {out}")
         expect(h.json(CLAUDE) == {"cleanupPeriodDays": 90}, "Claude Code's setting")
         expect(h.json(GEMINI) == {"general": {"sessionRetention": {"maxAge": "90d"}}}, "Gemini CLI's setting")
-        expect(stat.S_IMODE((h.root / CLAUDE).stat().st_mode) == 0o600, "a new file others can read")
+        expect(not MODES or stat.S_IMODE((h.root / CLAUDE).stat().st_mode) == 0o600, "a new file others can read")
         before = (h.root / CLAUDE).read_bytes(), (h.root / GEMINI).read_bytes()
         code, out = h.tool("apply")
         expect(code == 0 and out["Claude Code"][0] == out["Gemini CLI"][0] == "ok", "a second run found work to do")
@@ -121,7 +137,7 @@ def everything_else_is_kept(tools):
         expect("caf\u00e9".encode() in raw, "text was turned into escapes")
         expect(list(h.json(CLAUDE)) == ["theme", "hooks", "cleanupPeriodDays"], "keys moved or went")
         expect(h.json(CLAUDE)["hooks"] == {"z": [1, 2.5, None], "a": True}, "another setting changed")
-        expect(stat.S_IMODE(path.stat().st_mode) == 0o640, "the file's permissions changed")
+        expect(not MODES or stat.S_IMODE(path.stat().st_mode) == 0o640, "the file's permissions changed")
         expect(h.json(GEMINI) == {"general": {"vimMode": True, "sessionRetention": {"maxAge": "90d"}},
                                   "mcpServers": {"x": {"command": "y"}}}, "Gemini CLI's other settings")
         expect(sorted(p.name for p in path.parent.iterdir()) == ["settings.json"], "a temporary file was left behind")
@@ -298,7 +314,8 @@ sys.exit(tool["main"](["apply"]))
         copy = re.search(r"What it held is in (\S+):", done.stdout)
         expect(copy and "Nothing was changed" not in done.stdout and done.returncode == 1, f"{done.stdout}{done.stderr[-300:]}")
         expect(copy and pathlib.Path(copy[1]).parent == h.root / "tmp", f"the copy is not in the private folder: {done.stdout}")
-        expect(copy and pathlib.Path(copy[1]).read_bytes() == b'{"theme":   "dark"}' and pathlib.Path(copy[1]).stat().st_mode & 0o077 == 0,
+        expect(copy and pathlib.Path(copy[1]).read_bytes() == b'{"theme":   "dark"}'
+               and (not MODES or pathlib.Path(copy[1]).stat().st_mode & 0o077 == 0),
                "the copy of what it held is wrong, or others can read it")
     with Home(tools, ("claude",)) as h:
         h.write(CLAUDE, {"a": 1})
@@ -332,7 +349,12 @@ sys.exit(tool["main"](["apply"]))
 def what_is_not_a_file_or_not_writable_is_left(tools):
     with Home(tools) as h:
         (h.root / ".claude").mkdir()
-        os.mkfifo(h.root / CLAUDE)
+        # A FIFO where POSIX has them. Windows has no mkfifo, and the case crashed the run there;
+        # a directory at the same path is not a file either, and this tool runs on Windows (#163).
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(h.root / CLAUDE)
+        else:
+            (h.root / CLAUDE).mkdir()
         path = h.write(GEMINI, {"a": 1})
         path.chmod(0o400)
         _, out = h.tool("apply")
@@ -478,8 +500,9 @@ CASES = [missing_values_are_set, everything_else_is_kept, a_link_stays_a_link, a
          one_bad_file_does_not_stop_the_other, the_file_stays_the_same_file, a_failed_write_puts_it_back,
          what_is_not_a_file_or_not_writable_is_left, a_new_file_never_replaces_one_made_meanwhile, rules_without_a_period_are_left, an_empty_gemini_file_is_left, what_an_organization_set_is_left,
          a_minimum_that_turns_deletion_off_is_left,
-         only_what_is_installed, a_profile_folder_is_followed, the_step_sets_and_shows,
-         the_step_asks_before_raising, the_step_never_ends_the_run]
+         only_what_is_installed, a_profile_folder_is_followed]
+if BASH_STEPS:
+    CASES += [the_step_sets_and_shows, the_step_asks_before_raising, the_step_never_ends_the_run]
 
 # (file, what is there, what a mistake would put there)
 BREAKS = [
@@ -541,12 +564,21 @@ def problems(tools) -> list:
 
 def main() -> int:
     tools = {name: (SCRIPTS / name).read_text(encoding="utf-8") for name in (TOOL, *STEPS)}
+    windows = not (MODES and BASH_STEPS)
     if sys.argv[1:] != ["--self-test"]:
         found = problems(tools)
         for line in found:
             print(f"FAIL {line}")
         print(f"{len(CASES) - len(found)} of {len(CASES)} cases passed")
-        return 1 if found else 0
+        if windows:
+            print("not run on this host: the file-mode checks and the macOS step's 3 cases; "
+                  "exiting 77 so they are not counted as a pass")
+        return 1 if found else 77 if windows else 0
+    # Some breaks are caught only by the checks a Windows host doesn't run, so a self-test there
+    # would report a gap that is not one.
+    if windows:
+        print("self-test skipped on this host: some mistakes are caught only by checks it cannot run")
+        return 77
     def caught(brk) -> str | None:
         name, old, new = brk
         if tools[name].count(old) != 1:

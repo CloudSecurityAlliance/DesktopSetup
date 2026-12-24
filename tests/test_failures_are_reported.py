@@ -39,8 +39,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -102,8 +106,16 @@ def run(script: str, env: dict | None = None, home: str | None = None) -> tuple[
     full.update(env or {})
     if home:
         full["HOME"] = home
-    r = subprocess.run([BASH, "-c", script], env=full, stdin=subprocess.DEVNULL, timeout=60,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # From a file, not `bash -c SCRIPT`: on Windows an argument goes through the command line's
+    # quoting, which mangled a long script's quotes and backslashes into "unexpected EOF while
+    # looking for matching `\"'" (#163). newline="\n" so bash reads no CR.
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8", newline="\n") as fh:
+        fh.write(script)
+    try:
+        r = subprocess.run([BASH, fh.name], env=full, stdin=subprocess.DEVNULL, timeout=60,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    finally:
+        os.unlink(fh.name)
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 

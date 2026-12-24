@@ -59,8 +59,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -105,15 +109,19 @@ def extract_fn(text: str, name: str) -> str:
 
 def run(body: str, *, stdin: str, tty: bool = False, env_extra: dict | None = None):
     script = "#!/usr/bin/env bash\nset -euo pipefail\n" + body
-    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as fh:
+    # newline="\n", and stdin sent as bytes: in text mode Python on Windows writes "\n" as
+    # "\r\n", so bash read Enter alone as $'\r', a reply that is not empty, and the "Enter is
+    # the default, yes" case failed on a Windows host while passing in CI (#163).
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, newline="\n") as fh:
         fh.write(script)
         path = fh.name
     env = {**base_env(), "PATH": "/usr/bin:/bin", "HOME": "/tmp"}
     if env_extra:
         env.update(env_extra)
     # A pipe for stdin: not a TTY, which is exactly the tier-2 condition.
-    p = subprocess.run([BASH, path], input=stdin, capture_output=True, text=True, env=env)
-    return (p.stdout + p.stderr), p.returncode
+    p = subprocess.run([BASH, path], input=stdin.encode(), capture_output=True, env=env)
+    out = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
+    return out, p.returncode
 
 
 def eof_body(confirm: str) -> str:

@@ -54,8 +54,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -203,6 +207,19 @@ def main() -> int:
         check(len(guarded) == n == migrations,
               f"{script.name}'s plan says 'migrate ... if updating Node.js restores it' {migrations} time(s), each "
               f"under its tool's migration flag (found {n}, {len(guarded)} guarded: {guarded})")
+    # The runs below need a POSIX filesystem: a fake Homebrew that links with `ln -s`, Cellar
+    # symlinks read back with readlink, and `brew --prefix` compared with `command -v node` as
+    # strings. Git Bash copies on `ln -s`, can't follow a forward-slash Windows symlink, and
+    # spells a temp folder two ways, so on a Windows host they failed for reasons that are not
+    # the scripts'. The static checks above ran; CI's Linux and macOS jobs run these (#163).
+    if os.name == "nt":
+        print("    not run  the install_node runs: they need POSIX symlinks and paths; CI runs them")
+        print()
+        if failures:
+            print(f"FAILED: {len(failures)} check(s)")
+            return 1
+        print("static checks passed; exiting 77 so the runs that did not happen are not counted as a pass")
+        return 77
     stubs = ("ensure_brew_in_path() { :; }\ninfo() { echo \"INFO $*\"; }\nwarn() { echo \"WARN $*\"; }\n"
              "abort() { echo \"ABORT $*\"; exit 1; }\nget_version() { \"$1\" \"$2\" 2>/dev/null || echo unknown; }\n"
              "has_command() { command -v \"$1\" >/dev/null 2>&1; }\n")

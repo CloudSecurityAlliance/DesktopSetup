@@ -65,8 +65,12 @@ def _posix_bash() -> str:
         return override
     if os.name != "nt":
         return "/bin/bash"
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\usr\bin\bash.exe"):
+    # usr\bin first: Git\bin\bash.exe is a launcher that puts /mingw64/bin:/usr/bin
+    # ahead of the PATH it is given, so a stub curl, sed or brew there was hidden behind the
+    # real one, and a "stubbed" download fetched and ran the real script. usr\bin\bash.exe
+    # keeps PATH as given. Measured on Git for Windows, Windows 11, 2026-12-23 (#163).
+    for candidate in (r"C:\Program Files\Git\usr\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\bash.exe"):
         if os.path.exists(candidate):
             return candidate
     found = shutil.which("bash")
@@ -836,8 +840,16 @@ def windows_twin() -> None:
 
 def main() -> int:
     print(f"CSA_PYTHON_PREFERRED declared by the script: {PREF}")
-    resolver_cases()
-    install_uv_cases()
+    # The stubbed uv and Homebrew runs need POSIX paths: on a Windows host the resolver's paths
+    # come back spelled two ways (C:\...\scen/brew/opt/...) and its JSON listing has no
+    # /usr/bin/python3 to parse with, so cases failed for reasons that are not the script's.
+    # CI's macOS job runs them; the rest runs here, and the run exits 77, not 0 (#163).
+    posix = os.name != "nt"
+    if posix:
+        resolver_cases()
+        install_uv_cases()
+    else:
+        print("\n    not run  resolver_cases and install_uv_cases: they need POSIX paths; CI's macOS job runs them")
     real_interpreters()
     static_checks()
     real_uv_resolver()
@@ -846,6 +858,9 @@ def main() -> int:
     if failures:
         print(f"FAILED: {len(failures)} check(s)")
         return 1
+    if not posix:
+        print("the checks that ran passed; exiting 77 so the runs that did not happen are not counted as a pass")
+        return 77
     print("all checks passed")
     return 0
 

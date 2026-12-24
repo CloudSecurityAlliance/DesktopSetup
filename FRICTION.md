@@ -14,6 +14,7 @@ annoyance, log it. The papercuts worth acting on are the ones that repeat.
 | FRICTION-007 | macOS shows every account's command lines, so a secret never goes on one | Accepted | Technology | 2026-11-12 |
 | FRICTION-008 | Claude Code's narrowest scope wins, so a dead entry outlives the repair of the user's | Accepted | Technology | 2026-11-12 |
 | FRICTION-009 | A check that launches a server can act on its account | Open | Process overhead | 2026-11-13 |
+| FRICTION-010 | A Python test that drives bash on a Windows host meets six traps, and one ran the real scripts | Open | Technology | 2026-12-23 |
 
 ---
 
@@ -169,3 +170,40 @@ launches nothing until the CINO answers D5. Until then, `verify --run` checks by
 ([ENGINEERING.md → Running it by hand](ENGINEERING.md#running-it-by-hand)). The general cost: a
 check that exercises a real integration has to be measured against the real account before it
 becomes a default, and that measurement needs a go-ahead.
+
+## FRICTION-010 — A Python test that drives bash on a Windows host meets six traps, and one ran the real scripts
+
+**Open.** On 2026-12-23 `./tools/check-all.sh` on a Windows 11 PC (Git for Windows, Python 3.14)
+failed 98 cases across 12 checkers, while CI was green. #220 had expected three, all #163's. Every
+one was in a test's harness, not in a script. Each trap below was measured on that PC (#163):
+
+1. **`Git\bin\bash.exe` is a launcher, not bash.** It puts `/mingw64/bin:/usr/bin` ahead of the
+   `PATH` it is given, so a stub `curl`, `sed` or `brew` there is hidden behind the real one.
+   `tests/test_install_command.py`'s stand-in curl never ran: the real curl fetched each script
+   from GitHub and ran it. Those runs stopped only because each script refuses anything but macOS,
+   and each left a debug log in the real home folder. `Git\usr\bin\bash.exe` keeps `PATH` as
+   given, so every test's `_posix_bash()` now tries it first.
+2. **A `PATH` joined with `:`.** Git Bash converts a Windows `PATH` only when it is joined by `;`
+   (`os.pathsep`). Joined by `:`, it converted only the first `C:\` entry.
+3. **Text mode writes CRLF.** `subprocess.run(..., text=True, input="\n")` sends `\r\n`, so bash
+   reads Enter alone as `$'\r'`, which is not an empty reply.
+4. **`bash -c SCRIPT` puts the script on a Windows command line**, whose quoting mangled a long
+   script's quotes and backslashes ("unexpected EOF while looking for matching quote"). Run it
+   from a file.
+5. **One path, two spellings.** Bash spells a temp folder `/tmp/...`, Python `C:\...\Temp\...`.
+   Git Bash converts `HOME` but not `ZDOTDIR` or `PREFIX`, so a script comparing two paths as
+   strings fails. `cygpath -u` gives bash's spelling. A Windows path inside a `printf` format also
+   has its backslashes read as escapes.
+6. **Symlinks.** Git Bash's `ln -s` copies unless `MSYS=winsymlinks:nativestrict`, and Windows
+   cannot run a symlink whose target is written with forward slashes (bash says "bad interpreter").
+
+Python itself has no `os.mkfifo`, `os.geteuid` or `signal.SIGHUP` on Windows, and a test that
+used one at import time crashed before it could say it does not run there.
+
+**What was done:** traps 1 to 4 are fixed where they occurred, and trap 5 where one substitution
+did it. A test whose stub world needs POSIX symlinks and paths throughout (the version floors'
+fake Homebrew, the macOS Python resolver, the registration fixtures, `brew_access`) runs what it
+can and exits 77, which `check-all.sh` names as SKIPPED. CI's Linux and macOS jobs run all of it.
+
+**The cost that stays:** a test written on a Mac can meet any of these the first time it runs on a
+Windows host, and a harness bug there looks exactly like a script bug.
