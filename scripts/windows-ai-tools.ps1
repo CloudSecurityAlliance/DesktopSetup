@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T23:54Z"
+$ScriptVersion = "2026-12-25T02:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2864,6 +2864,34 @@ function Show-CsaTodoList {
 
 # ── Summary ─────────────────────────────────────────────────────────
 
+# True when the "Turn on the 1Password CLI integration" to-do should be shown. macOS's
+# needs_1password_integration reads `system_auth_latest_signin` from ~/.config/op/config; on
+# Windows that key never appears. Measured on op 2.40.0 with the MSIX 1Password 8.12.50.20
+# (#229): after the integration was turned on and `op vault list` had signed in through it,
+# ~\.config\op\config held only latest_signin (empty), device and accounts (null). What did
+# change was the app's own setting, `developers.cliSharedLockState.enabled = true`, in
+# %LOCALAPPDATA%\1Password\settings\settings.json - the real folder, not the MSIX package's.
+#
+# That file is 1Password's private format, so this reads it the way macOS reads op's config:
+# without running `op` (a real command can raise a Windows Hello prompt) and saying something
+# whenever it cannot tell. Only a literal JSON true hides the to-do; a missing file, unreadable
+# JSON, a missing key or any other value shows it. If 1Password moves the setting, the to-do
+# comes back, which is what this script did before it looked.
+function Test-Needs1PasswordIntegration {
+    if (-not (Has-Command op)) { return $false }
+    if (-not $env:LOCALAPPDATA) { return $true }
+    $settings = Join-Path $env:LOCALAPPDATA '1Password\settings\settings.json'
+    try {
+        $parsed = [System.IO.File]::ReadAllText($settings) | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return $true
+    }
+    if ($null -eq $parsed) { return $true }
+    $setting = $parsed.PSObject.Properties['developers.cliSharedLockState.enabled']
+    if ($null -eq $setting) { return $true }
+    return -not (($setting.Value -is [bool]) -and $setting.Value)
+}
+
 function Show-Summary {
     Write-Host ""
     Write-Success "Setup complete! Installed versions:"
@@ -2966,11 +2994,11 @@ function Show-Summary {
             Write-Warn "Tell Git who you are: $gitCommand"
         }
     }
-    # Not conditional, because nothing here can detect it: the toggle lives in the 1Password
-    # app's own settings and there is no CLI that reports its state before `op` works.
-    $opSteps = '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
-    if (-not (Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' $opSteps)) {
-        Write-Warn "Turn on the 1Password CLI integration: $opSteps"
+    if (Test-Needs1PasswordIntegration) {
+        $opSteps = '1Password > Settings > Developer > "Integrate with 1Password CLI", then restart it'
+        if (-not (Add-CsaTodo 42 'Turn on the 1Password CLI integration' '-' $opSteps)) {
+            Write-Warn "Turn on the 1Password CLI integration: $opSteps"
+        }
     }
 
     # Reference, not steps. macOS removed the equivalents and recorded why: three lines telling
