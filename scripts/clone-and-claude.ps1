@@ -16,7 +16,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-23T16:05Z"
+$ScriptVersion = "2026-12-24T23:13Z"
 
 # ── Output helpers ──────────────────────────────────────────────────
 
@@ -133,13 +133,28 @@ function Write-CsaLog {
         $redacted = [regex]::Replace($redacted, $pattern, '${keep}<redacted>',
                                      [Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
+    # One line onto the end of the log. Retried for up to half a second while another process
+    # holds the file (#258): measured on Windows 11 with Defender on, a file written moments
+    # earlier is now and then held open for a moment, and under Windows PowerShell 5.1 a plain
+    # Add-Content then fails and the catch below silently drops the line. UTF-8 without a BOM,
+    # as Add-Content -Encoding UTF8 appends.
+    $append = {
+        param([string]$Text)
+        $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsaLog)
+        $until = [DateTime]::UtcNow.AddMilliseconds(500)
+        while ($true) {
+            try { [System.IO.File]::AppendAllText($file, $Text + "`r`n", (New-Object System.Text.UTF8Encoding $false)); return }
+            catch [System.IO.IOException] {
+                if ([DateTime]::UtcNow -gt $until) { throw }
+                Start-Sleep -Milliseconds 20
+            }
+        }
+    }
     try {
-        if (-not (Test-Path $CsaLog)) {
-            "=== DesktopSetup $(Get-Date -Format o) ===" | Set-Content $CsaLog -Encoding UTF8
-            "This log is REDACTED for known credential shapes, but review it before sharing." |
-                Add-Content $CsaLog -Encoding UTF8
-            "PowerShell $($PSVersionTable.PSVersion) $($PSVersionTable.PSEdition) on $env:COMPUTERNAME" |
-                Add-Content $CsaLog -Encoding UTF8
+        if (-not (Test-Path -LiteralPath $CsaLog)) {
+            "=== DesktopSetup $(Get-Date -Format o) ===" | Set-Content -LiteralPath $CsaLog -Encoding UTF8
+            & $append "This log is REDACTED for known credential shapes, but review it before sharing."
+            & $append "PowerShell $($PSVersionTable.PSVersion) $($PSVersionTable.PSEdition) on $env:COMPUTERNAME"
             # The console codepage, because it has caused two failures in this work that looked
             # like nothing of the kind. A checker crashed with UnicodeDecodeError reading UTF-8
             # script text on a cp1252 box - and passed in CI, where the runner is UTF-8. A probe
@@ -153,13 +168,12 @@ function Write-CsaLog {
                 [Console]::OutputEncoding.WebName,
                 [Console]::IsInputRedirected,
                 $(if ($env:NONINTERACTIVE) { $env:NONINTERACTIVE } else { '<unset>' }),
-                $(if ($env:CI) { $env:CI } else { '<unset>' })) |
-                Add-Content $CsaLog -Encoding UTF8
+                $(if ($env:CI) { $env:CI } else { '<unset>' })) | ForEach-Object { & $append $_ }
             # A bare native call piped to Out-Null. Not through a wrapper: the wrappers call
             # THIS, and the recursion would be unbounded.
             icacls $CsaLog /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
         }
-        "{0:HH:mm:ss} [{1}] {2}" -f (Get-Date), $Kind, $redacted | Add-Content $CsaLog -Encoding UTF8
+        & $append ("{0:HH:mm:ss} [{1}] {2}" -f (Get-Date), $Kind, $redacted)
     } catch { }   # a log that cannot be written must never stop the install
 }
 
