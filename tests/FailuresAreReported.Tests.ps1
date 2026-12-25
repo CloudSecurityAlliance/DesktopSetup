@@ -226,6 +226,8 @@ Describe 'windows-ai-tools.ps1: the real to-do list' {
         Mock Invoke-NativeOutput {}
         Mock Write-Success {}
         Mock Write-Info {}
+        # Whether it is needed is tests/OnePasswordTodo.Tests.ps1's question; here it is.
+        Mock Test-Needs1PasswordIntegration { $true }
         Show-Summary
         Should -Invoke Write-Warn -Times 3 -Exactly
         foreach ($step in 'gh auth login', 'git config --global user.name', 'Integrate with 1Password CLI') {
