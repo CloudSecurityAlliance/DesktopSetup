@@ -10,6 +10,7 @@
 #      needs it, never created here; its document deps refreshed
 #   4. pip + all pip packages (in active venv or system Python)
 #   5. Claude Code — updated via `claude update`
+#   6. Antigravity CLI — updated via `agy update`, then Google's signature is checked
 #
 # Before updating, saves a snapshot of all installed versions to:
 #   ~/Library/Logs/CSA-DesktopSetup/pre-update-<timestamp>.txt
@@ -20,7 +21,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T03:47Z"
+SCRIPT_VERSION="2026-12-27T08:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -614,6 +615,14 @@ preflight() {
     echo "  Claude Code: will run \`claude update\`"
   else
     echo "  Claude Code: not installed (skipping)"
+  fi
+  echo ""
+
+  # Antigravity CLI: only the copy Google's install script makes; Homebrew keeps its own.
+  if [[ -x "$HOME/.local/bin/agy" ]]; then
+    echo "  Antigravity CLI: will run \`agy update\`, then check Google's signature"
+  else
+    echo "  Antigravity CLI: not installed (skipping)"
   fi
   echo ""
 
@@ -1797,6 +1806,35 @@ update_claude_code() {
   claude update || warn "claude update failed; continuing"
 }
 
+# Google's install script and `agy update` check a download only against a checksum from the same server.
+# The signature is what says Google made it: Apple team EQHXZ8M8AV (#171).
+agy_signed_by_google() {
+  codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$1" >/dev/null 2>&1
+}
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+agy_keep_if_signed() {
+  if agy_signed_by_google "$1"; then return 0; fi
+  AGY_BLOCKED=1  # the summary doesn't run it either
+  chmod a-x "$1" 2>/dev/null || true
+  mv -f "$1" "$1.not-signed-by-google" 2>/dev/null || rm -f "$1" 2>/dev/null || true
+  if [[ -e "$1" ]]; then
+    warn "Antigravity CLI is not signed by Google and could not be removed. Don't run it; tell CSA IT: $1"
+  else
+    warn "Antigravity CLI is not signed by Google, so it was set aside. Don't run it; tell CSA IT: $1.not-signed-by-google"
+  fi
+  return 1
+}
+
+update_antigravity() {
+  local agy="$HOME/.local/bin/agy"
+  if [[ ! -x "$agy" ]]; then return 0; fi
+
+  info "Updating Antigravity CLI"
+  if ! agy_keep_if_signed "$agy"; then return 0; fi
+  "$agy" update </dev/null || warn "agy update failed; continuing"
+  agy_keep_if_signed "$agy" || true
+}
+
 # ── Plugin marketplaces ─────────────────────────────────────────────
 # Add any CSA marketplaces the user can access but hasn't registered yet,
 # then refresh all registered marketplaces from their sources. Missing gh
@@ -2478,6 +2516,9 @@ summary() {
   if has_command codex; then
     echo "  Codex CLI ......... $(codex --version 2>/dev/null | head -n1)"
   fi
+  if [[ -z "${AGY_BLOCKED:-}" ]] && has_command agy; then
+    echo "  Antigravity CLI ... $(agy --version 2>/dev/null | head -n1)"
+  fi
   if has_command gemini; then
     echo "  Gemini CLI ........ $(gemini --version 2>/dev/null | head -n1)"
   fi
@@ -2590,6 +2631,7 @@ main() {
   update_default_venv
   update_pip
   update_claude_code
+  update_antigravity
   setup_history_retention
   sync_plugin_marketplaces
   install_plugins

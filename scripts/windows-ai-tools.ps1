@@ -16,14 +16,15 @@
 #      machine-wide; Edge Update keeps it current) - see docs/desktop-ai-apps.md
 #  12. Claude Code (native installer, auto-updates)
 #  13. OpenAI Codex CLI (via npm)
-#  14. Google Gemini CLI (via npm)
+#  14. Google Antigravity CLI, `agy` (Google's install script, auto-updates)
+#  15. Google Gemini CLI (via npm): updated where it is installed, no longer added
 #
 # Usage:
 #   irm https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/windows-ai-tools.ps1 -Headers @{'Cache-Control'='no-cache'} | iex
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T07:32Z"
+$ScriptVersion = "2026-12-27T08:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1254,16 +1255,23 @@ function Show-Preflight {
         Write-Host "  Codex CLI ......... install via npm"
     }
 
+    # Antigravity CLI, which replaces the Gemini CLI on new machines (#167)
+    if (Has-Command agy) {
+        Write-Host "  Antigravity CLI ... installed; updates itself"
+    } else {
+        Write-Host "  Antigravity CLI ... install with Google's install script, then check Google's signature"
+    }
+
     # Gemini
-    if ($npmForecast -eq 'missing') {
+    if (-not (Has-Command gemini)) {
+        Write-Host "  Gemini CLI ........ not installed, and no longer added: Antigravity CLI replaces it"
+    } elseif ($npmForecast -eq 'missing') {
         Write-Host "  Gemini CLI ........ skip: npm not found (install Node.js with npm, then run this script again)"
     } elseif ($npmForecast -eq 'unsure') {
         Write-Host "  Gemini CLI ........ npm not found: install via npm if updating Node.js restores it, otherwise skip"
-    } elseif (Has-Command gemini) {
+    } else {
         $geminiVer = Get-ToolVersion gemini '--version'
         Write-Host "  Gemini CLI ........ installed ($geminiVer); update to latest via npm"
-    } else {
-        Write-Host "  Gemini CLI ........ install via npm"
     }
 
     # Claude Code flicker fix
@@ -2311,7 +2319,90 @@ function Install-Codex {
     }
 }
 
+# Google's install script and `agy update` check a download only against a checksum from the same server.
+# The signature is what says Google made it (measured on agy 1.6.4, 2026-12-27: O=Google LLC; #167).
+function Test-AgySignedByGoogle {
+    param([string]$Path)
+    $signature = Get-AuthenticodeSignature -FilePath $Path
+    if ([string]$signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) { return $false }
+    $dn = New-Object System.Security.Cryptography.X509Certificates.X500DistinguishedName ([string]$signature.SignerCertificate.Subject)
+    $parts = $dn.Decode([System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseNewLines) -split "`r?`n"
+    return $parts -ccontains 'O=Google LLC'
+}
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+function Test-AgyOrSetAside {
+    param([string]$Path)
+    if (Test-AgySignedByGoogle $Path) { return $true }
+    $script:AgyBlocked = $true  # the summary doesn't run it either
+    try { Move-Item -LiteralPath $Path -Destination "$Path.not-signed-by-google" -Force -ErrorAction Stop }
+    catch { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $Path) {
+        Write-Warn "Antigravity CLI is not signed by Google and could not be removed. Don't run it; tell CSA IT: $Path"
+    } else {
+        Write-Warn "Antigravity CLI is not signed by Google, so it was set aside. Don't run it; tell CSA IT: $Path.not-signed-by-google"
+    }
+    return $false
+}
+
+# Runs Google's install script and returns its exit code. As a file, not through `iex`: there, it leaves
+# its 320 MB download behind in %LOCALAPPDATA%\antigravity\staging. Its exit code says nothing about PATH.
+function Invoke-AgyInstaller {
+    $setup = Join-Path $env:TEMP "csa-agy-install-$PID.ps1"
+    try {
+        Invoke-WebRequest -Uri https://antigravity.google/cli/install.ps1 -OutFile $setup -UseBasicParsing -ErrorAction Stop
+        $null = Invoke-NativeShow { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $setup }
+        return $LASTEXITCODE
+    } catch {
+        Write-Warn "Google's install script could not be downloaded: $_"
+        return 1
+    } finally {
+        Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-Antigravity {
+    $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+    $todo = "Tell CSA IT: this computer had an Antigravity CLI that Google did not sign"
+    if ((Test-Path -LiteralPath $agy) -and -not (Test-AgyOrSetAside $agy)) {
+        $null = Add-CsaTodo 43 $todo
+        return
+    }
+    if ((Has-Command agy) -or (Test-Path -LiteralPath $agy)) {
+        Write-Info "Antigravity CLI already installed; skipping (it updates itself)"
+        return
+    }
+    Write-Info "Installing Antigravity CLI (Google's install script)"
+    $code = Invoke-AgyInstaller
+    # Checked first, whatever the script said: a failure can still have left a file.
+    if ((Test-Path -LiteralPath $agy) -and -not (Test-AgyOrSetAside $agy)) {
+        $null = Add-CsaTodo 43 $todo
+        return
+    }
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $agy)) {
+        Write-Warn "Failed to install Antigravity CLI"
+        $null = Add-CsaTodo 43 "Run this script again: Antigravity CLI could not be installed"
+        return
+    }
+    Refresh-Path
+    if (-not (Has-Command agy)) { Add-UserPathFolder (Split-Path $agy) }
+    $null = Add-CsaTodo 20 "Sign in to Antigravity CLI with your CSA Google account, then check that /config shows Enable Telemetry off. Don't use a personal account with CSA data: its terms let Google staff review what is sent. If your CSA account is refused, ask CSA IT" '-' 'agy'
+}
+
+# For a program whose own installer should have added its folder to the user's PATH, and didn't.
+function Add-UserPathFolder {
+    param([string]$Folder)
+    $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+    if (($userPath -split ';') -notcontains $Folder) {
+        Write-Info "Adding $Folder to user PATH"
+        [Environment]::SetEnvironmentVariable("PATH", "$userPath;$Folder", "User")
+    }
+    $env:PATH = "$env:PATH;$Folder"
+}
+
+# Only a Gemini CLI that is already there: Google moved personal accounts to Antigravity CLI, which new
+# machines get instead (#167). It still serves paid API keys and Code Assist licences, so it stays.
 function Install-Gemini {
+    if (-not (Has-Command gemini)) { return }
     if (-not (Has-Command npm)) {
         # The to-do keeps the skip from scrolling past unseen (#232).
         Write-Warn "npm not found; skipping Gemini CLI. Install Node.js with npm, then run this script again"
@@ -2320,15 +2411,9 @@ function Install-Gemini {
     }
 
     # @latest, never `update -g`, for the reason Install-Codex gives (#153).
-    if (Has-Command gemini) {
-        Write-Info "Updating Gemini CLI"
-        $null = Invoke-NativeNpm { npm install -g @google/gemini-cli@latest }
-        if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to update Gemini CLI" }
-    } else {
-        Write-Info "Installing Gemini CLI"
-        $null = Invoke-NativeNpm { npm install -g @google/gemini-cli@latest }
-        if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to install Gemini CLI" }
-    }
+    Write-Info "Updating Gemini CLI"
+    $null = Invoke-NativeNpm { npm install -g @google/gemini-cli@latest }
+    if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to update Gemini CLI" }
 }
 
 # ── Environment setup ──────────────────────────────────────────────
@@ -3060,6 +3145,10 @@ function Show-Summary {
         $codexVer = Get-ToolVersion codex '--version'
         Write-Host "  Codex CLI ......... $codexVer"
     }
+    if (-not $script:AgyBlocked -and (Has-Command agy)) {
+        $agyVer = Get-ToolVersion agy '--version'
+        Write-Host "  Antigravity CLI ... $agyVer"
+    }
     if (Has-Command gemini) {
         $geminiVer = Get-ToolVersion gemini '--version'
         Write-Host "  Gemini CLI ........ $geminiVer"
@@ -3237,6 +3326,7 @@ function Main {
     Install-CopilotDesktop
     Install-Claude
     Install-Codex
+    Install-Antigravity
     Install-Gemini
     Setup-ClaudeEnv
     Setup-HistoryRetention

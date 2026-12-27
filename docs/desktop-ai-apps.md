@@ -111,7 +111,8 @@ compare against the vendor's feed, not just confirm the app exists.
   `HKCU\…\Uninstall\Gemini` (`Publisher: Google LLC`, `InstallLocation:
   %LOCALAPPDATA%\Google\Gemini`). The app runs from `<InstallLocation>\app-<version>\Gemini.exe`.
 - The macOS app bundles its own MCP servers (`autodesk_mcp_server`, `blender_mcp_server`) and an
-  Antigravity launcher (`agy`). They are its own, not CSA's.
+  Antigravity launcher (`agy`). They are its own, not CSA's. The `agy` DesktopSetup installs is a
+  separate copy ([ADR-009](../DECISIONS-ADR.md)).
 - No official Linux app exists. The snap and AppImage "Gemini Desktop" packages are unofficial
   web wrappers.
 

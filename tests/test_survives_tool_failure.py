@@ -228,6 +228,7 @@ def main() -> int:
                        + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
                          'csa_todo_add() { echo "TODO: $2"; }\n'
                          'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                         'gemini() { :; }\n'   # installed: only then is it updated (#167)
                        + extract(source, func) + f"\n{call}\necho SURVIVED\n")
             h = tmp / "h.sh"
             h.write_text(harness, encoding="utf-8")

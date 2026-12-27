@@ -1,0 +1,82 @@
+name: agy-windows
+
+# Antigravity CLI (agy) installed for real by windows-ai-tools.ps1's own functions, then updated by
+# windows-update.ps1's, on a throwaway Windows VM (#167). The Pester tests use stand-ins, so this is what
+# shows that Google's script still works, that its agy.exe passes the signature check, and that a new
+# window finds it. The macOS counterpart is a step in fresh-mac.yml.
+
+on:
+  pull_request:
+    paths:
+      - scripts/windows-ai-tools.ps1
+      - scripts/windows-update.ps1
+      - .github/workflows/agy-windows.yml
+  schedule:
+    - cron: "17 8 * * 1"   # Mondays, 08:17 UTC: Google's script changes with no change here
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agy-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: agy installs and updates on Windows (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the check
+        shell: pwsh
+        run: |
+          @'
+          $ErrorActionPreference = 'Stop'
+          function Import-Functions($Script, $Names) {
+              $text = (Get-Content -Raw "$env:GITHUB_WORKSPACE\scripts\$Script") -replace "`r`n", "`n"
+              foreach ($name in $Names) {
+                  $found = [regex]::Match($text, "(?ms)^function $name \{.*?^\}")
+                  if (-not $found.Success) { throw "$Script does not define $name" }
+                  Set-Item "function:script:$name" ([scriptblock]::Create(($found.Value -replace '(?s)^function \S+ \{(.*)\}$', '$1')))
+              }
+          }
+          function Write-Info { param($Message) Write-Host "INFO $Message" }
+          function Write-Warn { param($Message) Write-Host "WARN $Message"; $script:Warned = $true }
+          function Add-CsaTodo { param($Order, $Title) Write-Host "TODO $Order $Title"; $true }
+          function Write-CsaNativeLog { }
+          $CsaLog = $null
+          Import-Functions 'windows-ai-tools.ps1' 'Has-Command', 'Refresh-Path', 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside', 'Invoke-AgyInstaller', 'Add-UserPathFolder', 'Install-Antigravity'
+          $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+          if (Test-Path $agy) { throw 'agy is already here, so this would prove nothing' }
+          $before = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          Install-Antigravity
+          if ($script:Warned) { throw 'the install warned' }
+          if (-not (Test-Path $agy)) { throw "no $agy" }
+          $s = Get-AuthenticodeSignature $agy
+          Write-Host "PowerShell $($PSVersionTable.PSVersion): $($s.Status) $($s.SignerCertificate.Subject)"
+          if (Test-AgySignedByGoogle "$env:SystemRoot\System32\curl.exe") { throw "the signature check accepts Microsoft's curl.exe" }
+          $after = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          Write-Host "added to the user PATH: $(@($after -split ';' | Where-Object { $_ -and ($before -split ';') -notcontains $_ }) -join ' | ')"
+          if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $agy) }).Count -ne 1) { throw 'the user PATH should hold the folder once' }
+          foreach ($dir in ($before -split ';')) { if (($after -split ';') -notcontains $dir) { throw "the user PATH lost $dir" } }
+          if (Test-Path "$env:LOCALAPPDATA\antigravity\staging\agy.exe") { throw "the 320 MB download was left behind" }
+          if (Get-ChildItem $env:TEMP -Filter 'csa-agy-install-*') { throw "Google's script was left behind" }
+          agy --version
+          if ($LASTEXITCODE -ne 0) { throw 'agy does not run' }
+          Import-Functions 'windows-update.ps1' 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside', 'Update-Antigravity'
+          Update-Antigravity
+          if ($script:Warned) { throw 'the update warned' }
+          agy --version
+          if ($LASTEXITCODE -ne 0) { throw 'agy does not run after the update' }
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\agy-check.ps1"
+      - name: Install, check and update it
+        shell: cmd
+        run: ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\agy-check.ps1"

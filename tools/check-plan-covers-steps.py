@@ -101,6 +101,7 @@ PLAN_LABEL: dict[str, str | dict[str, str]] = {
     "install_copilot_desktop": "Copilot Desktop",
     "install_claude": "Claude Code",
     "install_codex": "Codex CLI",
+    "install_antigravity": "Antigravity CLI",
     "install_gemini": "Gemini CLI",
     "setup_claude_env": "CLAUDE_CODE_NO_FLICKER",
     "setup_history_retention": "Conversation history",
@@ -121,6 +122,7 @@ PLAN_LABEL: dict[str, str | dict[str, str]] = {
     "update_npm": {".sh": "npm", ".ps1": "npm globals"},
     "update_pip": {".sh": "pip packages", ".ps1": "pip packages"},
     "update_claude_code": "Claude Code",
+    "update_antigravity": "Antigravity CLI",
     "snapshot": "Snapshot",
     # macOS only: ~/.default_venv is repaired by its own -update step (#179). Windows has no such
     # venv (check-parity.py's PER_PAIR says why).

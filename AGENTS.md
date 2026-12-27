@@ -42,6 +42,9 @@ traps.
   Never route it through Homebrew or npm. `@anthropic-ai/claude-code` appears in the scripts only
   as an old install to migrate *away from*. `claude update` in the `*-update` scripts is Claude
   Code's; `codex` and `gemini` update as npm globals.
+- **Antigravity CLI (`agy`) replaces the Gemini CLI on new machines**, from Google's install script
+  only ([ADR-009](DECISIONS-ADR.md)). Never npm: `agy`, `antigravity` and `antigravity-cli` there
+  belong to third parties. A Gemini CLI that is already there is updated, never added.
 - **On Windows, Claude Desktop holds the MCP servers' entry points open.** That is why
   `Check-RunningTools` exists and a `uv tool install --force` is refused while a client runs:
   the rebuild is not atomic and leaves a husk. **Identify a client by its path, never its

@@ -81,6 +81,7 @@ EQUIV = {
     "install_copilot_desktop": "Install-CopilotDesktop",
     "install_claude": "Install-Claude",
     "install_codex": "Install-Codex",
+    "install_antigravity": "Install-Antigravity",
     "install_gemini": "Install-Gemini",
     "setup_claude_env": "Setup-ClaudeEnv",
     "setup_history_retention": "Setup-HistoryRetention",
@@ -98,6 +99,7 @@ EQUIV = {
     "update_npm": "Update-Npm",
     "update_pip": "Update-Python",
     "update_claude_code": "Update-ClaudeCode",
+    "update_antigravity": "Update-Antigravity",
 }
 
 # Steps that exist on one platform only, in every pair where they appear.

@@ -186,7 +186,7 @@ def main() -> int:
         check(0 <= text.find('forecast="$(npm_forecast)"') < text.find('"$forecast" =='),
               f"{script.name}'s plan asks it before the first row that reads the answer (#241)")
         # The forecast's two answers open each row's chain, missing then unsure, before any other branch.
-        first = re.findall(r'^\s*if \[\[ "\$forecast" == missing \]\]; then\n\s*(?:echo|plan_line) [^\n]*'
+        first = re.findall(r'^\s*(?:el)?if \[\[ "\$forecast" == missing \]\]; then\n\s*(?:echo|plan_line) [^\n]*'
                            r'skip: npm not found[^\n]*\n\s*elif \[\[ "\$forecast" == unsure \]\]; then\n', text, re.M)
         check(len(first) == rows, f"{script.name}'s plan opens each of its {rows} npm tool row(s) with the "
                                   f"forecast's missing and unsure (found {len(first)})")

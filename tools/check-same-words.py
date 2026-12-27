@@ -379,9 +379,9 @@ def self_test() -> int:
     case("a command that lost its dashes", 'Show-Summary says "git config global user name your name"',
          [(work, "Set your Git name: git config --global user.name", "Set your Git name: git config global user.name")])
     case("a string before the print call is not printed", None,
-         [(ai, '    info "Updating Gemini CLI"\n', '    [[ "$state" == "pending" ]] && info "Updating Gemini CLI"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '    [[ "$state" == "pending" ]] && info "Updating Gemini CLI"\n')])
     case("a string in an if around the print call is not printed", None,
-         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        if ($state -eq "pending") { Write-Info "Updating Gemini CLI" }\n')])
+         [(win_ai, '    Write-Info "Updating Gemini CLI"\n', '        if ($state -eq "pending") { Write-Info "Updating Gemini CLI" }\n')])
     case("a step made one line on one side is still read", 'says "install failed"',
          [(win_ai, "\nfunction Install-Gemini {\n", '\nfunction Install-Gemini { Write-Warn "Install failed" }\nfunction Install-Gemini-Old {\n')])
     case("a one-line step whose end can't be found is reported", "can't read what install_gemini",
@@ -403,23 +403,23 @@ def self_test() -> int:
     case("a default printed when a value is empty is said", 'says "no account needed"',
          [(ai, "${add_err:-<no output>}", "${add_err:-<no account needed>}")])
     case("the error helper prints", 'says "restart the terminal"',
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    error "Restart the terminal"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    error "Restart the terminal"\n')])
     case("a message given by -Object is said", 'says "run the installer again"',
-         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Updating Gemini CLI"\n        Write-Host -Object "Run the installer again"\n')])
+         [(win_ai, '    Write-Info "Updating Gemini CLI"\n', '    Write-Info "Updating Gemini CLI"\n        Write-Host -Object "Run the installer again"\n')])
     case("a PowerShell function written Name() is compared", 'Install-Gemini says "removing gemini cli"',
          [(win_ai, "\nfunction Install-Gemini {\n", "\nfunction Install-Gemini() {\n"),
-          (win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Info "Removing Gemini CLI"\n')])
+          (win_ai, '    Write-Info "Updating Gemini CLI"\n', '        Write-Info "Removing Gemini CLI"\n')])
     case("a later command's redirect doesn't hide an earlier print", 'says "restart the terminal"',
-         [(ai, '    info "Updating Gemini CLI"\n',
-           '    info "Updating Gemini CLI"\n    warn "Restart the terminal"; printf \'%s\' "$status" > "$log"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n',
+           '  info "Updating Gemini CLI"\n    warn "Restart the terminal"; printf \'%s\' "$status" > "$log"\n')])
     case("a step that prints nothing on one side is compared", "install_gemini says",
          [(win_ai, gemini_body, "\nfunction Install-Gemini {\n}\n")])
     case("a comment after a print call is not printed", None,
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI" # "probe pending"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI" # "probe pending"\n')])
     case("a print redirected to a file is not said", None,
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >> "$HOME/.zshrc"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    echo "probe pending" >> "$HOME/.zshrc"\n')])
     case("a print to stderr is said", 'says "probe pending"',
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" >&2\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    echo "probe pending" >&2\n')])
     case("a line the other side writes to a file only is not said there", 'Show-Summary says "set your git name',
          [("macos-work-tools.sh", 'Set your Git name: git config --global user.name \\"Your Name\\""\n',
            'Set your Git name: git config --global user.name \\"Your Name\\"" >> "$debug_log"\n')])
@@ -427,27 +427,27 @@ def self_test() -> int:
          [("macos-work-tools.sh", '    echo "  - Set your Git name: git config --global user.name \\"Your Name\\""\n',
            '    : # Set your Git name: git config --global user.name\n')])
     case("a print after a probe redirected to /dev/null is said", 'says "gemini executable disappeared"',
-         [(ai, '    info "Updating Gemini CLI"\n',
-           '    info "Updating Gemini CLI"\n    command -v gemini >/dev/null || warn "Gemini executable disappeared"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n',
+           '  info "Updating Gemini CLI"\n    command -v gemini >/dev/null || warn "Gemini executable disappeared"\n')])
     case("a colour given to a print is not said", None,
-         [(win_ai, '        Write-Info "Updating Gemini CLI"\n', '        Write-Host "Updating Gemini CLI" -ForegroundColor "Cyan"\n')])
+         [(win_ai, '    Write-Info "Updating Gemini CLI"\n', '        Write-Host "Updating Gemini CLI" -ForegroundColor "Cyan"\n')])
     case("a heredoc written to a file is not said", None,
-         [(ai, '    info "Updating Gemini CLI"\n',
-           '    info "Updating Gemini CLI"\n    cat >> "$HOME/.zshrc" <<\'EOF\'\nexport GEMINI_PROBE=1\necho "Gemini shell ready"\nEOF\n')])
+         [(ai, '  info "Updating Gemini CLI"\n',
+           '  info "Updating Gemini CLI"\n    cat >> "$HOME/.zshrc" <<\'EOF\'\nexport GEMINI_PROBE=1\necho "Gemini shell ready"\nEOF\n')])
     case("a heredoc named in a comment is not one", None,
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI" # originally cat <<EOF\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI" # originally cat <<EOF\n')])
     case("a Windows print continued on the next line is read whole", 'says "requires a restart"',
-         [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
-           '        Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
+         [(win_ai, '    Write-Info "Updating Gemini CLI"\n',
+           '    Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
     case("a Windows print continued on the next line keeps its first line", 'says "installation"',
-         [(win_ai, '        Write-Info "Updating Gemini CLI"\n',
-           '        Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
+         [(win_ai, '    Write-Info "Updating Gemini CLI"\n',
+           '    Write-Info "Updating Gemini CLI"\n        Write-Host "Installation" `\n            "requires a restart"\n')])
     case("a print to /dev/stderr is said", 'says "probe pending"',
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    echo "probe pending" > /dev/stderr\n')])
     case("a group written to a file is not said", None,
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } > "$f"\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } > "$f"\n')])
     case("a group written to the terminal is said", 'says "probe pending"',
-         [(ai, '    info "Updating Gemini CLI"\n', '    info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } >&2\n')])
+         [(ai, '  info "Updating Gemini CLI"\n', '  info "Updating Gemini CLI"\n    {\n      echo "probe pending"\n    } >&2\n')])
     case("a heredoc in a shared step is reported", "can't read what install_gemini",
          [(ai, "\ninstall_gemini() {\n", "\ninstall_gemini() {\n  cat <<EOF\nInstallation requires a restart\nEOF\n")])
     case("a here-string in a shared step is reported", "can't read what install_gemini",
