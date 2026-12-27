@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T23:54Z"
+$ScriptVersion = "2026-12-27T03:32Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -444,9 +444,17 @@ function Invoke-NativeOutput {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $result = & $Call 2>$null
-        $code = $LASTEXITCODE
-        Write-CsaNativeLog $Call $code ($result | Out-String)
+        # 0x8A150001 is winget's internal error, not its "not installed" (0x8A150014). While
+        # another winget runs, a query now and then fails with it: measured, 3 of 120 (#268). Read
+        # as an empty answer, it offered to install a Claude Desktop that was already there. Every
+        # caller only asks a question, so asking again is safe.
+        for ($try = 1; $true; $try++) {
+            $result = & $Call 2>$null
+            $code = $LASTEXITCODE
+            Write-CsaNativeLog $Call $code ($result | Out-String)
+            if ($code -ne -1978335231 -or $try -ge 4) { break }
+            Start-Sleep -Milliseconds (250 * $try)
+        }
         if ($code -ne 0) { return $null }
         return $result
     } catch {
@@ -900,7 +908,7 @@ function Register-CSAMcpServer {
 
 # The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
 # the setups' own test on Windows, read from the tool's folder: no importable package, a source other
-# than PyPI, or a Python other than the CSA one. Read-only.
+# than PyPI, a Python other than the CSA one, or one that is no longer there. Read-only.
 function Get-CsaToolRepairs {
     if (-not (Has-Command uv)) { return }
     $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
@@ -914,6 +922,7 @@ function Get-CsaToolRepairs {
         $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
         $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
         $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
+        $home_ = [regex]::Match($config, '(?m)^home\s*=\s*(.+?)\s*$')
         $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($found.Success -and -not $packages) {
             "${tool}: its package is missing"
@@ -921,6 +930,8 @@ function Get-CsaToolRepairs {
             "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
         } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
             "${tool}: it is Python $($found.Groups[1].Value)"
+        } elseif ($home_.Success -and -not (Test-Path -LiteralPath (Join-Path $home_.Groups[1].Value 'python.exe') -ErrorAction SilentlyContinue)) {
+            "${tool}: the Python it runs on is gone"
         }
     }
 }

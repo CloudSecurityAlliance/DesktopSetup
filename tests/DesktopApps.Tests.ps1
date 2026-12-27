@@ -454,6 +454,9 @@ Describe 'windows-ai-tools.ps1: installing Claude Desktop' {
         if (-not (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
             function script:Get-AuthenticodeSignature { param([string]$FilePath) }
         }
+        if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
+            function script:Get-AppxPackage { param([string]$Name) }
+        }
         # Loaded only if the code under test calls them; a stub makes "never called" assertable
         # whether it does or not.
         if (-not (Get-Command Invoke-NativeShow -ErrorAction SilentlyContinue)) {
@@ -471,6 +474,7 @@ Describe 'windows-ai-tools.ps1: installing Claude Desktop' {
     }
     BeforeEach {
         Mock Invoke-NativeOutput { @() }   # winget list: not installed
+        Mock Get-AppxPackage { }           # nor does Windows have it, whatever this PC has
         Mock Invoke-NativeShow { }
         Mock Get-NativeArch { 'x64' }
         Mock Invoke-WebRequest { }

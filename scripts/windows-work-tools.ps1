@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T23:13Z"
+$ScriptVersion = "2026-12-27T03:32Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -436,9 +436,17 @@ function Invoke-NativeOutput {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $result = & $Call 2>$null
-        $code = $LASTEXITCODE
-        Write-CsaNativeLog $Call $code ($result | Out-String)
+        # 0x8A150001 is winget's internal error, not its "not installed" (0x8A150014). While
+        # another winget runs, a query now and then fails with it: measured, 3 of 120 (#268). Read
+        # as an empty answer, it offered to install a Claude Desktop that was already there. Every
+        # caller only asks a question, so asking again is safe.
+        for ($try = 1; $true; $try++) {
+            $result = & $Call 2>$null
+            $code = $LASTEXITCODE
+            Write-CsaNativeLog $Call $code ($result | Out-String)
+            if ($code -ne -1978335231 -or $try -ge 4) { break }
+            Start-Sleep -Milliseconds (250 * $try)
+        }
         if ($code -ne 0) { return $null }
         return $result
     } catch {

@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-25T02:47Z"
+$ScriptVersion = "2026-12-27T03:32Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -575,11 +575,10 @@ function Get-ToolVersion {
 # separate presence check has already passed.
 function Get-WingetVersion {
     param([string]$Id)
-    try {
-        $output = winget list --exact --id $Id --accept-source-agreements 2>$null
-    } catch { return $null }
+    $output = Invoke-NativeOutput { winget list --exact --id $Id --accept-source-agreements }
     if (-not $output) { return $null }
-    $pattern = [regex]::Escape($Id) + '\s+(\S+)'
+    # winget may print a version as "> 8.12.50.20", which is not a version called ">" (#268).
+    $pattern = [regex]::Escape($Id) + '\s+(?:[<>]\s+)?(\S+)'
     foreach ($line in $output) {
         if ($line -match $pattern) {
             return $matches[1]
@@ -775,9 +774,17 @@ function Invoke-NativeOutput {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $result = & $Call 2>$null
-        $code = $LASTEXITCODE
-        Write-CsaNativeLog $Call $code ($result | Out-String)
+        # 0x8A150001 is winget's internal error, not its "not installed" (0x8A150014). While
+        # another winget runs, a query now and then fails with it: measured, 3 of 120 (#268). Read
+        # as an empty answer, it offered to install a Claude Desktop that was already there. Every
+        # caller only asks a question, so asking again is safe.
+        for ($try = 1; $true; $try++) {
+            $result = & $Call 2>$null
+            $code = $LASTEXITCODE
+            Write-CsaNativeLog $Call $code ($result | Out-String)
+            if ($code -ne -1978335231 -or $try -ge 4) { break }
+            Start-Sleep -Milliseconds (250 * $try)
+        }
         if ($code -ne 0) { return $null }
         return $result
     } catch {
@@ -1003,7 +1010,7 @@ function Test-PythonStoreStub {
 
 # The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
 # the setups' own test on Windows, read from the tool's folder: no importable package, a source other
-# than PyPI, or a Python other than the CSA one. Read-only.
+# than PyPI, a Python other than the CSA one, or one that is no longer there. Read-only.
 function Get-CsaToolRepairs {
     if (-not (Has-Command uv)) { return }
     $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
@@ -1017,6 +1024,7 @@ function Get-CsaToolRepairs {
         $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
         $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
         $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
+        $home_ = [regex]::Match($config, '(?m)^home\s*=\s*(.+?)\s*$')
         $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($found.Success -and -not $packages) {
             "${tool}: its package is missing"
@@ -1024,6 +1032,8 @@ function Get-CsaToolRepairs {
             "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
         } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
             "${tool}: it is Python $($found.Groups[1].Value)"
+        } elseif ($home_.Success -and -not (Test-Path -LiteralPath (Join-Path $home_.Groups[1].Value 'python.exe') -ErrorAction SilentlyContinue)) {
+            "${tool}: the Python it runs on is gone"
         }
     }
 }
@@ -1135,8 +1145,7 @@ function Show-Preflight {
         Write-Host "  1Password CLI ..... install via winget"
     }
 
-    $claudeDesktop = Invoke-NativeOutput { winget list --id Anthropic.Claude --accept-source-agreements }
-    if ($claudeDesktop -and ($claudeDesktop | Select-String 'Anthropic.Claude')) {
+    if (Test-ClaudeDesktop) {
         $v = Get-WingetVersion 'Anthropic.Claude'
         $suffix = if ($v) { ", v$v" } else { '' }
         Write-Host "  Claude Desktop .... installed (winget$suffix)"
@@ -1989,8 +1998,7 @@ function Test-AnthropicSigner {
 }
 
 function Install-ClaudeDesktop {
-    $wingetCheck = Invoke-NativeOutput { winget list --id Anthropic.Claude --accept-source-agreements }
-    if ($wingetCheck -and ($wingetCheck | Select-String 'Anthropic.Claude')) {
+    if (Test-ClaudeDesktop) {
         Write-Info "Claude Desktop already installed; skipping"
         return
     }
@@ -2864,6 +2872,15 @@ function Show-CsaTodoList {
 
 # ── Summary ─────────────────────────────────────────────────────────
 
+# Is Claude Desktop here? winget first: it also sees the old Squirrel build. Then Windows itself,
+# because the wrong "no" downloads an installer and raises a UAC prompt for an app that is already
+# installed, and winget's query can fail (#268).
+function Test-ClaudeDesktop {
+    $out = Invoke-NativeOutput { winget list --id Anthropic.Claude --accept-source-agreements }
+    if ($out -and ($out | Select-String 'Anthropic\.Claude(\s|$)')) { return $true }
+    return [bool](Get-AppxPackage -Name 'Claude' -ErrorAction SilentlyContinue)
+}
+
 # True when the "Turn on the 1Password CLI integration" to-do should be shown. macOS's
 # needs_1password_integration reads `system_auth_latest_signin` from ~/.config/op/config; on
 # Windows that key never appears. Measured on op 2.40.0 with the MSIX 1Password 8.12.50.20
@@ -2948,8 +2965,7 @@ function Show-Summary {
         $opVer = Get-ToolVersion op '--version'
         Write-Host "  1Password CLI ..... $opVer"
     }
-    $claudeDesktop = Invoke-NativeOutput { winget list --id Anthropic.Claude --accept-source-agreements }
-    if ($claudeDesktop -and ($claudeDesktop | Select-String 'Anthropic.Claude')) {
+    if (Test-ClaudeDesktop) {
         Write-Host "  Claude Desktop .... installed"
     }
     if (Test-ChatGptDesktop) {
