@@ -24,7 +24,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T08:31Z"
+$ScriptVersion = "2026-12-27T08:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2333,9 +2333,14 @@ function Test-AgySignedByGoogle {
 function Test-AgyOrSetAside {
     param([string]$Path)
     if (Test-AgySignedByGoogle $Path) { return $true }
+    $script:AgyBlocked = $true  # the summary doesn't run it either
     try { Move-Item -LiteralPath $Path -Destination "$Path.not-signed-by-google" -Force -ErrorAction Stop }
     catch { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
-    Write-Warn "Antigravity CLI is not signed by Google, so it was set aside as $Path.not-signed-by-google. Don't run it; tell CSA IT"
+    if (Test-Path -LiteralPath $Path) {
+        Write-Warn "Antigravity CLI is not signed by Google and could not be removed. Don't run it; tell CSA IT: $Path"
+    } else {
+        Write-Warn "Antigravity CLI is not signed by Google, so it was set aside. Don't run it; tell CSA IT: $Path.not-signed-by-google"
+    }
     return $false
 }
 
@@ -2357,7 +2362,7 @@ function Invoke-AgyInstaller {
 
 function Install-Antigravity {
     $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
-    $todo = "Tell CSA IT: this computer had an Antigravity CLI that Google did not sign. It was set aside"
+    $todo = "Tell CSA IT: this computer had an Antigravity CLI that Google did not sign"
     if ((Test-Path -LiteralPath $agy) -and -not (Test-AgyOrSetAside $agy)) {
         $null = Add-CsaTodo 43 $todo
         return
@@ -3140,7 +3145,7 @@ function Show-Summary {
         $codexVer = Get-ToolVersion codex '--version'
         Write-Host "  Codex CLI ......... $codexVer"
     }
-    if (Has-Command agy) {
+    if (-not $script:AgyBlocked -and (Has-Command agy)) {
         $agyVer = Get-ToolVersion agy '--version'
         Write-Host "  Antigravity CLI ... $agyVer"
     }

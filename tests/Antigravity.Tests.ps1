@@ -101,6 +101,20 @@ Describe 'windows-update.ps1: updating Antigravity CLI' {
         Test-Path $agy | Should -BeFalse
         Should -Invoke Invoke-NativeShow -Times 0 -Exactly
     }
+    It 'says so, and blocks it, when it can be neither moved nor deleted' {
+        New-Agy
+        $script:AgyBlocked = $false
+        Mock Move-Item { throw 'locked' }
+        Mock Remove-Item { }
+        Update-Antigravity
+        Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'could not be removed' }
+        Should -Invoke Invoke-NativeShow -Times 0 -Exactly
+        $script:AgyBlocked | Should -BeTrue
+    }
+    It 'the summary of <_> does not run a blocked copy' -ForEach @('windows-ai-tools.ps1', 'windows-update.ps1') {
+        $text = Get-Content -Raw "$PSScriptRoot/../scripts/$_"
+        $text | Should -Match '(-not \$script:AgyBlocked -and \(Has-Command agy\)\) \{\s+\$agyVer|\$p\.Cmd -eq ''agy'' -and \$script:AgyBlocked\)\) \{ continue \})'
+    }
     It 'sets it aside when the update brings one Google did not sign' {
         New-Agy
         $script:Asked = 0

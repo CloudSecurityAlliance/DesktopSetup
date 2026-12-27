@@ -18,7 +18,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T08:31Z"
+$ScriptVersion = "2026-12-27T08:34Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1730,9 +1730,14 @@ function Test-AgySignedByGoogle {
 function Test-AgyOrSetAside {
     param([string]$Path)
     if (Test-AgySignedByGoogle $Path) { return $true }
+    $script:AgyBlocked = $true  # the summary doesn't run it either
     try { Move-Item -LiteralPath $Path -Destination "$Path.not-signed-by-google" -Force -ErrorAction Stop }
     catch { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
-    Write-Warn "Antigravity CLI is not signed by Google, so it was set aside as $Path.not-signed-by-google. Don't run it; tell CSA IT"
+    if (Test-Path -LiteralPath $Path) {
+        Write-Warn "Antigravity CLI is not signed by Google and could not be removed. Don't run it; tell CSA IT: $Path"
+    } else {
+        Write-Warn "Antigravity CLI is not signed by Google, so it was set aside. Don't run it; tell CSA IT: $Path.not-signed-by-google"
+    }
     return $false
 }
 
@@ -1860,7 +1865,7 @@ function Show-Summary {
         @{ Label = "Gemini CLI ........"; Cmd = 'gemini'; Call = { gemini --version } }
     )
     foreach ($p in $probes) {
-        if (-not (Has-Command $p.Cmd)) { continue }
+        if (-not (Has-Command $p.Cmd) -or ($p.Cmd -eq 'agy' -and $script:AgyBlocked)) { continue }
         $v = Invoke-NativeOutput $p.Call
         if ($v) { Write-Host "  $($p.Label) $(($v -split "`n")[0].Trim())" }
     }

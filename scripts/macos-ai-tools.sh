@@ -33,7 +33,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T08:31Z"
+SCRIPT_VERSION="2026-12-27T08:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -3073,14 +3073,19 @@ agy_signed_by_google() {
 # Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
 agy_keep_if_signed() {
   if agy_signed_by_google "$1"; then return 0; fi
+  AGY_BLOCKED=1  # the summary doesn't run it either
   chmod a-x "$1" 2>/dev/null || true
-  mv -f "$1" "$1.not-signed-by-google" 2>/dev/null || rm -f "$1"
-  warn "Antigravity CLI is not signed by Google, so it was set aside as $1.not-signed-by-google. Don't run it; tell CSA IT"
+  mv -f "$1" "$1.not-signed-by-google" 2>/dev/null || rm -f "$1" 2>/dev/null || true
+  if [[ -e "$1" ]]; then
+    warn "Antigravity CLI is not signed by Google and could not be removed. Don't run it; tell CSA IT: $1"
+  else
+    warn "Antigravity CLI is not signed by Google, so it was set aside. Don't run it; tell CSA IT: $1.not-signed-by-google"
+  fi
   return 1
 }
 
 install_antigravity() {
-  local agy="$HOME/.local/bin/agy" todo="Tell CSA IT: this computer had an Antigravity CLI that Google did not sign. It was set aside"
+  local agy="$HOME/.local/bin/agy" todo="Tell CSA IT: this computer had an Antigravity CLI that Google did not sign"
   if [[ -e "$agy" ]] && ! agy_keep_if_signed "$agy"; then
     csa_todo_add 43 "$todo" - - || true
     return 0
@@ -3974,7 +3979,7 @@ summary() {
   if has_command codex; then
     echo "  Codex CLI ......... $(get_version codex --version)"
   fi
-  if has_command agy; then
+  if [[ -z "${AGY_BLOCKED:-}" ]] && has_command agy; then
     echo "  Antigravity CLI ... $(get_version agy --version)"
   fi
   if has_command gemini; then

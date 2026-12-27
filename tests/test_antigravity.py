@@ -78,14 +78,14 @@ def extract(script: str, name: str) -> str:
     return match.group(0)
 
 
-def run(script: str, call: str, mode: str = "works", signed: bool = True, there: bool = False) -> tuple[int, str, bool]:
+def run(script: str, call: str, mode: str = "works", signed: bool = True, there: bool = False, stuck: bool = False) -> tuple[int, str, bool]:
     """(exit code, the log, whether agy is there afterwards)."""
     functions = extract(script, "agy_signed_by_google") + "\n" + extract(script, "agy_keep_if_signed") + "\n" + extract(script, call)
     with tempfile.TemporaryDirectory(prefix="csa-agy-") as work:
         home = pathlib.Path(work)
         text = DRIVER
         for key, value in (("MODE", mode), ("SIGNED", "yes" if signed else "no"), ("THERE", "yes" if there else "no"),
-                           ("FUNCTIONS", functions), ("CALL", call)):
+                           ("FUNCTIONS", functions), ("CALL", ("mv() { return 1; }\nrm() { return 1; }\n" if stuck else "") + call + '\nsay "blocked=${AGY_BLOCKED:-}"')):
             text = text.replace(f"@@{key}@@", value)
         (home / "driver.sh").write_bytes(text.encode())
         proc = subprocess.run([BASH, "driver.sh"], cwd=work, env={"PATH": "/usr/bin:/bin", "HOME": home.as_posix()},
@@ -127,12 +127,20 @@ def main() -> int:
     print("\nupdate_antigravity")
     rc, log, there = got = run(up, "update_antigravity", there=True)
     order = [line.split()[0] for line in log.splitlines()]
-    check(rc == 0 and order == ["codesign", "agy", "codesign"], "checked, updated, then checked again", got)
+    check(rc == 0 and order == ["codesign", "agy", "codesign", "blocked="], "checked, updated, then checked again", got)
     rc, log, there = got = run(up, "update_antigravity", there=True, signed=False)
     check(rc == 0 and not there and "Don't run it" in log and "agy update" not in log,
           "not signed by Google: set aside, and never run", got)
     rc, log, there = got = run(up, "update_antigravity")
-    check(rc == 0 and log == "", "not installed: nothing happens", got)
+    check(rc == 0 and log == "blocked=\n", "not installed: nothing happens", got)
+    for script, call in ((ai, "install_antigravity"), (up, "update_antigravity")):
+        rc, log, there = got = run(script, call, there=True, signed=False, stuck=True)
+        check(rc == 0 and there and "could not be removed" in log and "set aside" not in log and "blocked=1" in log
+              and "agy update" not in log, f"{call}: an unsigned copy that can't be moved or deleted: it says so, and blocks it", got)
+    for script in (ai, up):
+        text = (SCRIPTS / script).read_text(encoding="utf-8")
+        check(re.search(r'if \[\[ -z "\$\{AGY_BLOCKED:-\}" \]\] && has_command agy; then\n\s*echo "  Antigravity CLI \.\.\. \$\(', text) is not None,
+              f"{script}'s summary doesn't run a blocked copy")
     print(f"\nFAIL: {failures} check(s) failed" if failures else "\nall Antigravity CLI checks passed")
     return 1 if failures else 0
 
