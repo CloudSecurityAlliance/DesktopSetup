@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T04:58Z"
+$ScriptVersion = "2026-12-27T05:30Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -614,10 +614,40 @@ function Confirm-Step {
     return ($reply -eq '' -or $reply -match '^[Yy]')
 }
 
+# Take in what an install added to the registry's PATH, and keep what this window already had. It used to
+# replace the window's PATH, so a Node that only this window had (fnm's, a portable one) was in the plan
+# and gone from the run, which then installed a second one (#238). New Machine folders go first, so the
+# copy just installed is the one that runs. New User folders go last: anyone can write to those, and they
+# must not come before Windows' own.
 function Refresh-Path {
-    $machinePath = [System.Environment]::GetEnvironmentVariable("PATH", "Machine")
-    $userPath = [System.Environment]::GetEnvironmentVariable("PATH", "User")
-    $env:PATH = "$machinePath;$userPath"
+    param([string]$Machine = [System.Environment]::GetEnvironmentVariable("PATH", "Machine"),
+          [string]$User = [System.Environment]::GetEnvironmentVariable("PATH", "User"))
+    $session = @($env:PATH -split ';' | Where-Object { $_ })
+    $seen = @{}
+    foreach ($dir in $session) { $seen[$dir.TrimEnd('\')] = $true }
+    $added = foreach ($scope in $Machine, $User) {
+        , @(foreach ($dir in @($scope -split ';' | Where-Object { $_ })) {
+            if (-not $seen[$dir.TrimEnd('\')]) { $seen[$dir.TrimEnd('\')] = $true; $dir }
+        })
+    }
+    $env:PATH = (@($added[0]) + $session + @($added[1])) -join ';'
+}
+
+# Is the program there after `winget install`? For one that is installed and current, winget says "no
+# newer version" (0x8A15002B) or "already installed" (0x8A150061), not 0. Measured with winget 1.30.
+function Test-WingetInstallWorked {
+    return $LASTEXITCODE -in @(0, -1978335189, -1978335135)
+}
+
+# The script asks winget to install a program when its command isn't on PATH. When winget already had it,
+# only the folder was missing from PATH (#238): use it from its folder, and say so.
+function Use-ProgramFolder {
+    param([string]$Command, [string]$Folder)
+    Refresh-Path
+    if (-not (Has-Command $Command) -and (Test-Path -LiteralPath $Folder)) {
+        $env:PATH = "$Folder;$env:PATH"
+        Write-Warn "$Command is installed, but its folder is not on your PATH. Add it, or new windows won't find it: $Folder"
+    }
 }
 
 # Run a native command, swallow stdout+stderr, return its exit code.
@@ -1045,6 +1075,7 @@ function Get-CsaToolRepairs {
 }
 
 function Show-Preflight {
+    Refresh-Path  # so the plan reads the PATH the run will (#238)
     Detect-Migrations
 
     Write-Host ""
@@ -1364,7 +1395,8 @@ function Install-Git {
     } else {
         Write-Info "Installing Git via winget"
         $null = Invoke-NativeShow { winget install Git.Git --accept-package-agreements --accept-source-agreements }
-        if ($LASTEXITCODE -ne 0) { Abort "Failed to install Git." }
+        if (-not (Test-WingetInstallWorked)) { Abort "Failed to install Git." }
+        Use-ProgramFolder git "$env:ProgramFiles\Git\cmd"
     }
     Refresh-Path
 }
@@ -1408,7 +1440,7 @@ function Set-LongPathSupport {
     Write-Info "Enabling Windows LongPathsEnabled (UAC prompt will appear)"
     $elevatedCmd = $manualCmd
     try {
-        Start-Process powershell -Verb RunAs `
+        Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs `
             -ArgumentList '-NoProfile', '-Command', $elevatedCmd `
             -Wait -ErrorAction Stop | Out-Null
     } catch {
@@ -1442,7 +1474,8 @@ function Install-GH {
     } else {
         Write-Info "Installing GitHub CLI via winget"
         $null = Invoke-NativeShow { winget install GitHub.cli --accept-package-agreements --accept-source-agreements }
-        if ($LASTEXITCODE -ne 0) { Abort "Failed to install GitHub CLI." }
+        if (-not (Test-WingetInstallWorked)) { Abort "Failed to install GitHub CLI." }
+        Use-ProgramFolder gh "$env:ProgramFiles\GitHub CLI"
     }
     Refresh-Path
 }
@@ -1737,7 +1770,7 @@ function Install-Python {
 
     Write-Info "Installing Python via winget"
     $null = Invoke-NativeShow { winget install "Python.Python.$CsaPythonPreferred" --accept-package-agreements --accept-source-agreements }
-    if ($LASTEXITCODE -ne 0) { Abort "Failed to install Python." }
+    if (-not (Test-WingetInstallWorked)) { Abort "Failed to install Python." }
     Refresh-Path
 }
 
@@ -1912,7 +1945,8 @@ function Install-Node {
         Write-Info "Installing Node.js LTS via winget"
     }
     $null = Invoke-NativeShow { winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements }
-    if ($LASTEXITCODE -ne 0) { Abort "Failed to install Node.js." }
+    if (-not (Test-WingetInstallWorked)) { Abort "Failed to install Node.js." }
+    Use-ProgramFolder node "$env:ProgramFiles\nodejs"
     Refresh-Path
 }
 

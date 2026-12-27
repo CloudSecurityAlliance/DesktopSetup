@@ -164,6 +164,7 @@ Describe 'The developer plan shows an installed CLI''s version, as macOS''s does
         Mock Get-ToolVersion { 'aws-cli/2.31.0 Python/3.13.7 Windows/11 exe/AMD64' }
         Mock Test-WingetInstalled { $true }
         Mock Get-ItemPropertyValue { 1 }
+        function Refresh-Path { }  # the plan refreshes PATH first (#238); these cases read no PATH
         Mock Get-NpmForecast { 'present' }
         $script:InstallDev = $true
     }
