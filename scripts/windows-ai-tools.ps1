@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:32Z"
+$ScriptVersion = "2026-12-27T03:34Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -199,7 +199,11 @@ if ($CsaDebug) {
 # The key/value pattern tolerates the JSON shape ("client_secret": "..."), because the quote
 # between key and colon otherwise breaks the match - and that is exactly how a credentials
 # file is written.
+#
+# The first is for a token that is the address's whole user part, https://TOKEN@host, also with an
+# empty password or GitHub's x-oauth-basic (#244). `git` is a name, not a secret, and is kept.
 $CsaSecretPatterns = @(
+    '(?<keep>https?://)(?!git@)[^/:@?#\s]+(?=(:(x-oauth-basic)?)?@)',
     '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
