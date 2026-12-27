@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:34Z"
+$ScriptVersion = "2026-12-27T03:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -203,7 +203,7 @@ if ($CsaDebug) {
 # The first is for a token that is the address's whole user part, https://TOKEN@host, also with an
 # empty password or GitHub's x-oauth-basic (#244). `git` is a name, not a secret, and is kept.
 $CsaSecretPatterns = @(
-    '(?<keep>https?://)(?!git@)[^/:@?#\s]+(?=(:(x-oauth-basic)?)?@)',
+    '(?<keep>https?://)(?!git@)[^/:@?#\s,''<>]+(?=(:(x-oauth-basic)?)?@)',
     '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
@@ -1023,10 +1023,11 @@ function Get-CsaToolRepairs {
         $tool = $setupName -replace '-setup\.ps1$', ''
         $dir = Join-Path $root $tool
         $cfg = Join-Path $dir 'pyvenv.cfg'
+        # uv writes UTF-8, which Windows PowerShell does not assume.
         # Not looked for first: a file that is missing or can't be read is an empty one, and is no
         # reason to stop the plan or to skip what the other one says.
-        $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
-        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
+        $config = "$(Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
         $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
         $home_ = [regex]::Match($config, '(?m)^home\s*=\s*(.+?)\s*$')
         $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1036,7 +1037,8 @@ function Get-CsaToolRepairs {
             "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
         } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
             "${tool}: it is Python $($found.Groups[1].Value)"
-        } elseif ($home_.Success -and -not (Test-Path -LiteralPath (Join-Path $home_.Groups[1].Value 'python.exe') -ErrorAction SilentlyContinue)) {
+        # The path is a string: Join-Path throws when its drive is not there, and would end the run.
+        } elseif ($home_.Success -and -not (Test-Path -LiteralPath "$($home_.Groups[1].Value)\python.exe" -ErrorAction SilentlyContinue)) {
             "${tool}: the Python it runs on is gone"
         }
     }

@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:34Z"
+$ScriptVersion = "2026-12-27T03:47Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -154,7 +154,7 @@ if ($CsaDebug) {
 # The first is for a token that is the address's whole user part, https://TOKEN@host, also with an
 # empty password or GitHub's x-oauth-basic (#244). `git` is a name, not a secret, and is kept.
 $CsaSecretPatterns = @(
-    '(?<keep>https?://)(?!git@)[^/:@?#\s]+(?=(:(x-oauth-basic)?)?@)',
+    '(?<keep>https?://)(?!git@)[^/:@?#\s,''<>]+(?=(:(x-oauth-basic)?)?@)',
     '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',

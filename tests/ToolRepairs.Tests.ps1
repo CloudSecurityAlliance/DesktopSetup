@@ -46,6 +46,16 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         @(Get-CsaToolRepairs) | Should -Be 'csa-zendesk: the Python it runs on is gone'
     }
 
+    It 'goes on when that Python is on a drive that is not there' {
+        $ErrorActionPreference = 'Stop'   # as the installers have it
+        $drive = 'Q', 'X', 'Y', 'Z', 'W' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+        New-Tool 'csa-zendesk' "$CsaPythonPreferred.2"
+        Set-Content -LiteralPath (Join-Path $script:Root 'csa-zendesk\pyvenv.cfg') -Value "home = ${drive}:\py`nversion_info = $CsaPythonPreferred.2"
+        New-Tool 'csa-skilljar' '3.9.1'
+        @(Get-CsaToolRepairs) | Should -Contain 'csa-zendesk: the Python it runs on is gone'
+        @(Get-CsaToolRepairs) | Should -Contain 'csa-skilljar: it is Python 3.9'
+    }
+
     It 'goes on when a file cannot be read' {
         $ErrorActionPreference = 'Stop'          # as the scripts set it
         New-Tool 'csa-skilljar' '3.10.20'

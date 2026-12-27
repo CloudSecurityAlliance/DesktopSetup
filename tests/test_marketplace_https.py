@@ -181,6 +181,13 @@ def a_password_in_an_address_is_not_logged(texts: dict) -> None:
             "https://git@github.com/o/r https://github.com/o/r/@v1 ssh://deploy@mirror.example/r",
         "https://registry.npmjs.org/@openai/codex for dev@example.org":
             "https://registry.npmjs.org/@openai/codex for dev@example.org",
+        "HTTPS://demo-token@mirror.example/r HTTP://demo-token:X-OAUTH-BASIC@mirror.example/r":
+            "HTTPS://<redacted>@mirror.example/r HTTP://<redacted>:<redacted>@mirror.example/r",
+        "https://git/@scope/pkg https://example.com,dev@example.org":
+            "https://git/@scope/pkg https://example.com,dev@example.org",
+        "['https://example.com','dev@example.org']":
+            "['https://example.com','dev@example.org']",
+        '["https://example.com","dev@example.org"]': '["https://example.com","dev@example.org"]',
     }
     for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "scripts").glob("*.sh")):
         text = texts.get(path.name) or path.read_text(encoding="utf-8")
