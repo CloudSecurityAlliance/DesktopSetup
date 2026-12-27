@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T07:03Z"
+SCRIPT_VERSION="2026-12-27T07:32Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -2973,16 +2973,40 @@ setup_git_identity() {
   fi
 }
 
+# Anthropic's installer, judged by whether its Claude Code runs, not by its exit code. It also removes an
+# npm copy, and when npm's own folder is ~/.local that deletes the command it just made: it says
+# "successfully installed", exits 0, and there is no claude (measured 2026-12-27, 2.1.358). The npm copy is
+# gone by then, so a second run works.
+claude_native_runs() { "$HOME/.local/bin/claude" --version >/dev/null 2>&1; }
+claude_native_install() {
+  local attempt
+  for attempt in 1 2; do
+    curl -fsSL https://claude.ai/install.sh | bash || return 1
+    if claude_native_runs; then return 0; fi
+    if [[ "$attempt" == 1 ]]; then info "Claude Code does not run yet; installing it once more"; fi
+  done
+  return 1
+}
+
 install_claude() {
-  if [[ -n "$claude_needs_migration" ]]; then
-    migrate_claude
-  elif has_command claude; then
+  if [[ -z "$claude_needs_migration" ]] && has_command claude; then
     info "Claude Code already installed ($(get_version claude --version)); skipping"
     return 0
   fi
   info "Installing Claude Code (native installer)"
-  curl -fsSL https://claude.ai/install.sh | bash \
-    || abort "Claude Code installation failed."
+  # The old copy goes only once the new one runs, or a failed download would leave no Claude Code (#271).
+  if ! claude_native_install; then
+    if [[ -n "$claude_needs_migration" ]] && claude --version >/dev/null 2>&1; then
+      warn "Claude Code's native installer failed; keeping the copy you have. Run this script again later"
+      csa_todo_add 43 "Run this script again: Claude Code's native installer failed, so the old copy was kept" - - || true
+      return 0
+    fi
+    abort "Claude Code installation failed."
+  fi
+  if [[ -n "$claude_needs_migration" ]]; then
+    migrate_claude
+    claude_native_runs || claude_native_install || abort "Claude Code installation failed."
+  fi
 
   # Ensure ~/.local/bin is on PATH for this session
   export PATH="$HOME/.local/bin:$PATH"
