@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T05:30Z"
+$ScriptVersion = "2026-12-27T07:03Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -717,6 +717,9 @@ function Show-Preflight {
     Write-Host ""
     Write-Info "Installation plan:"
     Write-Host ""
+
+    # The queries this plan makes pass --accept-source-agreements: without it winget stops to ask, unseen (#241).
+    Write-Host "  winget ............ reading what is installed accepts the terms of winget's sources, if this PC hasn't yet"
 
     # Base layer
     if (Has-Command git) {

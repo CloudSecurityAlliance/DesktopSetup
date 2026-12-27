@@ -17,7 +17,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:47Z"
+$ScriptVersion = "2026-12-27T07:03Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1756,6 +1756,8 @@ function Show-Preflight {
 
     if (Has-Command winget) {
         Write-Host "  winget packages    : upgrade all"
+        # The queries this plan makes pass --accept-source-agreements: without it winget stops to ask, unseen (#241).
+        Write-Host "                       reading what is installed accepts the terms of winget's sources, if this PC hasn't yet"
         # Named here, before the person agrees: the run will stop and ask them to quit these.
         $script:desktopAppsToClose = @(Get-DesktopAppsAwaitingClose)
         foreach ($app in $script:desktopAppsToClose) {

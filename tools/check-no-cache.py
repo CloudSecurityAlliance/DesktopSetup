@@ -48,8 +48,10 @@ SKIP_DIRS = ("archives/",)
 SKIP_FILES = ("tools/check-no-cache.py",)
 
 FETCHER = re.compile(r"(?i)(?<![\w-])(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?![\w-])")
-# PowerShell's form may double its quotes inside a single-quoted string (''Cache-Control'').
-HEADER = re.compile(r"""(?i)Cache-Control:\s*no-cache|['"]+Cache-Control['"]+\s*=\s*['"]+no-cache['"]+""")
+# PowerShell's form may double its quotes inside a single-quoted string (''Cache-Control''), or put
+# a backtick before each inside a double-quoted one (`"Cache-Control`").
+QUOTES = r"""(?:`?['"])+"""
+HEADER = re.compile(rf"(?i)Cache-Control:\s*no-cache|{QUOTES}Cache-Control{QUOTES}\s*=\s*{QUOTES}no-cache{QUOTES}")
 # PowerShell's scope prefix: $script:CsaRawBase is $CsaRawBase.
 SCOPE = r"(?:(?:script|global|local|private):)?"
 # NAME="...DesktopSetup..." (or unquoted) in bash, $Name = '...' in PowerShell (also in Markdown).
@@ -319,6 +321,12 @@ def self_test() -> None:
     assert len(audit(scoped)) == 1, audit(scoped)
     doubled = {**ok, "y.ps1": f"Write-Host 'irm {url} -Headers @{{''Cache-Control''=''no-cache''}} | iex'\r\n"}
     assert audit(doubled) == [], audit(doubled)
+    # So are backtick-escaped quotes in a double-quoted one.
+    escaped = {**ok, "y.ps1": f'Write-Host "irm {url} -Headers @{{`"Cache-Control`"=`"no-cache`"}} | iex"\r\n'}
+    assert audit(escaped) == [], audit(escaped)
+    # A scoped name no other fixture assigns, so only this assignment can give it away.
+    fresh = {**ok, "y.ps1": f"$script:ReleaseUrl = 'https://{RAW}/HEAD/scripts'\r\nirm \"$script:ReleaseUrl/w.ps1\"\r\n"}
+    assert len(audit(fresh)) == 1, audit(fresh)
     # A hashtable with a second entry still carries the header.
     second = {**ok, "y.ps1": "irm \"$CsaRawBase/b.ps1\" -Headers @{'Accept'='text/plain'; 'Cache-Control'='no-cache'}\r\n"}
     assert audit(second) == [], audit(second)
