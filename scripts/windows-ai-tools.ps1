@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T05:30Z"
+$ScriptVersion = "2026-12-27T07:03Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1081,6 +1081,9 @@ function Show-Preflight {
     Write-Host ""
     Write-Info "Installation plan:"
     Write-Host ""
+
+    # The queries this plan makes pass --accept-source-agreements: without it winget stops to ask, unseen (#241).
+    Write-Host "  winget ............ reading what is installed accepts the terms of winget's sources, if this PC hasn't yet"
 
     # Git
     if (Has-Command git) {

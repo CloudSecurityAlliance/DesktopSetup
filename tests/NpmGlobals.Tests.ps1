@@ -540,6 +540,7 @@ Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
     ) {
         $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
         [regex]::Matches($text, '(?m)^\s*\$npmForecast = Get-NpmForecast\r?$').Count | Should -Be 1
+        $text.IndexOf('$npmForecast = Get-NpmForecast') | Should -BeLessThan $text.IndexOf('$npmForecast -eq') -Because 'no row may read it before it is set (#241)'
         $chain = '(?m)^\s*if \(\$npmForecast -eq ''missing''\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found[^\r\n]*\r?\n' +
                  '\s*\} elseif \(\$npmForecast -eq ''unsure''\) \{'
         [regex]::Matches($text, $chain).Count | Should -Be $Rows

@@ -183,6 +183,8 @@ def main() -> int:
         text = extract(script, plan_fn)
         asked = re.findall(r'^\s*forecast="\$\(npm_forecast\)"$', text, re.M)
         check(len(asked) == 1, f"{script.name}'s plan asks npm_forecast once (found {len(asked)})")
+        check(0 <= text.find('forecast="$(npm_forecast)"') < text.find('"$forecast" =='),
+              f"{script.name}'s plan asks it before the first row that reads the answer (#241)")
         # The forecast's two answers open each row's chain, missing then unsure, before any other branch.
         first = re.findall(r'^\s*if \[\[ "\$forecast" == missing \]\]; then\n\s*(?:echo|plan_line) [^\n]*'
                            r'skip: npm not found[^\n]*\n\s*elif \[\[ "\$forecast" == unsure \]\]; then\n', text, re.M)
@@ -243,7 +245,7 @@ case "$*" in
   "link node") [ -L "$PREFIX/bin/node" ] || has node:recorded || put "$BREW_NODE_AFTER";;   # a keg linked, or recorded as linked, is left as it is
   "upgrade node") case " $OUTDATED " in *" node "*) [ -e "$PREFIX/bin/node" ] && put "$BREW_NODE_AFTER";; esac;;   # only when outdated; refreshes a link, never makes one
   "link --overwrite --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; case "$(readlink "$PREFIX/bin/node" 2>/dev/null)" in *Cellar/node@24/*) ;; *) has node@24 && put v24.9.0;; esac;;   # a link needs the keg; node@24's own is left as it is
-  "link --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; for t in node npm; do if [ -e "$PREFIX/bin/$t" ]; then case "$(readlink "$PREFIX/bin/$t" 2>/dev/null)" in *Cellar/node@24/*) ;; *) echo "Error: Could not symlink bin/$t" >&2; exit 1;; esac; fi; done; has node@24 && put v24.9.0;;   # a file it doesn't own stops it, and nothing is linked
+  "link --force node@24") [ "$UPGRADE_DROPS_LINK" = nolink ] && exit 1; for t in node npm npx; do if [ -e "$PREFIX/bin/$t" ]; then case "$(readlink "$PREFIX/bin/$t" 2>/dev/null)" in *Cellar/node@24/*) ;; *) echo "Error: Could not symlink bin/$t" >&2; exit 1;; esac; fi; done; has node@24 && put v24.9.0;;   # a file it doesn't own stops it, and nothing is linked
   "upgrade node@24") case " $OUTDATED " in *" node@24 "*) if [ "$UPGRADE_DROPS_LINK" = keg ]; then rm -f "$LATER/node" "$LATER/npm"; elif [ -n "$UPGRADE_DROPS_LINK" ]; then for t in node npm; do case "$(readlink "$PREFIX/bin/$t" 2>/dev/null)" in *Cellar/node@24/*) rm -f "$PREFIX/bin/$t";; esac; done; elif [ -e "$PREFIX/bin/node" ]; then put v24.9.0; fi;; esac;;   # only when outdated
 esac
 exit 0
@@ -312,6 +314,11 @@ exit 0
          "node@24", "node@24", "later:v22.3.0", "ownnpm:v24.1.0", "", "1", False,
          "kept", ["brew upgrade node@24", "brew link --force node@24"], ["--overwrite", "uninstall", "brew install"],
          "WARN Could not link node@24 without replacing files that aren't its own", "v22.3.0"),
+        # The Node behind it meets the floor but has no npm, so the npx is replaced, or no npm is left (#241).
+        ("node@24 supplying the only npm, a separate npx in Homebrew's bin, its upgrade drops the links, a Node 22 without npm behind it",
+         "node@24", "node@24", "later:v22.3.0", "ownnpx:v24.1.0", "", "1", False,
+         "kept", ["brew upgrade node@24", "brew link --force node@24", "brew link --overwrite --force node@24"],
+         ["uninstall", "brew install"], "kept", "v24.9.0"),
         # The same with no other Node: that npm can't run, so the link replaces it rather than leave
         # the npm tools a launcher with nothing to run it (the Codex migration would uninstall first).
         ("node@24 linked with an npm updated by `npm install -g npm`, its upgrade drops the node link, no other Node",
@@ -360,7 +367,7 @@ exit 0
             linked_npm = not (linked or "").startswith("nonpm:")
             first_at = later_dir if (first or "").startswith("later:") else first_dir
             for d, version, with_npm in ((first_at, (first or "").removeprefix("later:") or None, npm),
-                                         (prefix / "bin", (linked or "").removeprefix("nonpm:").removeprefix("ownnpm:") or None, linked_npm)):
+                                         (prefix / "bin", (linked or "").removeprefix("nonpm:").removeprefix("ownnpm:").removeprefix("ownnpx:") or None, linked_npm)):
                 if not version:
                     continue
                 plain = d in (first_dir, later_dir) or version.startswith("pkg:")
@@ -378,6 +385,9 @@ exit 0
                 (prefix / "bin" / "npm").unlink()
                 (prefix / "bin" / "npm").write_text("#!/bin/sh\necho own-npm\n", encoding="utf-8")
                 (prefix / "bin" / "npm").chmod(0o755)
+            if (linked or "").startswith("ownnpx:"):   # an npx that is not node@24's
+                (prefix / "bin" / "npx").write_text("#!/bin/sh\necho own-npx\n", encoding="utf-8")
+                (prefix / "bin" / "npx").chmod(0o755)
             log, state = root / "log", root / "has"
             log.write_text("", encoding="utf-8")
             state.write_text(has + "\n", encoding="utf-8")
