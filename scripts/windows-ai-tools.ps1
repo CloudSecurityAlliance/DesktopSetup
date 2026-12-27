@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T05:30Z"
+$ScriptVersion = "2026-12-27T06:28Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1304,11 +1304,12 @@ function Migrate-Claude {
     foreach ($method in $script:claudeMigration) {
         if ($method -eq "npm") {
             Write-Info "Removing Claude Code from npm (migrating to native installer)"
-            try { npm uninstall -g @anthropic-ai/claude-code 2>$null } catch {}
-            try { npm uninstall -g claude 2>$null } catch {}
+            $null = Invoke-NativeNpm { npm uninstall -g @anthropic-ai/claude-code }
+            $null = Invoke-NativeNpm { npm uninstall -g claude }
         } elseif ($method -eq "winget") {
             Write-Info "Removing Claude Code from winget (migrating to native installer)"
-            try { winget uninstall --id Anthropic.ClaudeCode --accept-source-agreements } catch { Write-Warn "winget uninstall claude-code failed; continuing" }
+            $null = Invoke-NativeShow { winget uninstall --exact --id Anthropic.ClaudeCode --accept-source-agreements }
+            if ($LASTEXITCODE -ne 0) { Write-Warn "winget uninstall claude-code failed; continuing" }
         }
     }
 }
@@ -2223,20 +2224,48 @@ function Install-CopilotDesktop {
     if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to install Copilot Desktop (exit $LASTEXITCODE)" }
 }
 
+# Anthropic's installer, judged by whether its Claude Code runs, not by its exit code. It also removes an
+# npm copy, which on macOS and Linux can delete the command it just made (measured 2026-12-27, 2.1.358; see
+# macos-ai-tools.sh). The npm copy is gone by then, so a second run works.
+function Test-ClaudeRuns {
+    param([string]$Path = "$env:USERPROFILE\.local\bin\claude.exe")
+    if (-not (Get-Command $Path -ErrorAction SilentlyContinue)) { return $false }
+    $global:LASTEXITCODE = 1  # a program Windows can't start leaves the last one's code behind
+    $null = Invoke-NativeOutput { & $Path --version }
+    return $LASTEXITCODE -eq 0
+}
+function Install-ClaudeNative {
+    foreach ($attempt in 1, 2) {
+        # In its own scope: the installer turns on strict mode, which would stay on for the caller.
+        try { & { irm https://claude.ai/install.ps1 | iex } }
+        catch { Write-Warn "Claude Code's installer said: $_"; return }
+        if (Test-ClaudeRuns) { return }
+        if ($attempt -eq 1) { Write-Info "Claude Code does not run yet; installing it once more" }
+    }
+}
+
 function Install-Claude {
-    if ($script:claudeMigration.Count -gt 0) {
-        Migrate-Claude
-    } elseif (Has-Command claude) {
+    if ($script:claudeMigration.Count -eq 0 -and (Has-Command claude)) {
         $claudeVer = Get-ToolVersion claude '--version'
         Write-Info "Claude Code already installed ($claudeVer); skipping"
         return
     }
 
     Write-Info "Installing Claude Code (native installer)"
-    try {
-        irm https://claude.ai/install.ps1 | iex
-    } catch {
-        Abort "Claude Code installation failed: $_"
+    # The old copy goes only once the new one runs, or a failed download would leave no Claude Code (#271).
+    Install-ClaudeNative
+    if (-not (Test-ClaudeRuns)) {
+        if ($script:claudeMigration.Count -gt 0 -and (Test-ClaudeRuns claude)) {
+            Write-Warn "Claude Code's native installer failed; keeping the copy you have. Run this script again later"
+            $null = Add-CsaTodo 43 "Run this script again: Claude Code's native installer failed, so the old copy was kept"
+            return
+        }
+        Abort "Claude Code installation failed."
+    }
+    if ($script:claudeMigration.Count -gt 0) {
+        Migrate-Claude
+        if (-not (Test-ClaudeRuns)) { Install-ClaudeNative }
+        if (-not (Test-ClaudeRuns)) { Abort "Claude Code installation failed." }
     }
     Refresh-Path
 
