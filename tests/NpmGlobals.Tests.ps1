@@ -415,6 +415,28 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
         } finally { $script:codexMigration = '' }
     }
 
+    It 'removes the winget Codex only after npm installed its own (#240)' {
+        Mock Migrate-Codex { $script:npmCallsAtRemoval = @($global:NpmCalls).Count }
+        $script:codexMigration = 'winget'
+        try {
+            Reset-FakeNpm
+            Install-Codex
+            Should -Invoke Migrate-Codex -Times 1 -Exactly
+            $script:npmCallsAtRemoval | Should -Be 1
+        } finally { $script:codexMigration = '' }
+    }
+
+    It 'keeps the winget Codex when the npm install fails (#240)' {
+        Mock Migrate-Codex {}
+        $script:codexMigration = 'winget'
+        try {
+            Reset-FakeNpm -InstallExit 1
+            Install-Codex
+            Should -Invoke Migrate-Codex -Times 0 -Exactly
+            Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'Failed to install Codex CLI' }
+        } finally { $script:codexMigration = '' }
+    }
+
     It 'with no npm, says what to do and puts each skipped CLI on the to-do list (#232)' {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
         Mock Add-CsaTodo { $true }

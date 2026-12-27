@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T03:47Z"
+SCRIPT_VERSION="2026-12-27T04:58Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1091,18 +1091,44 @@ migrate_claude() {
   fi
 }
 
+# The Homebrew copy has to go first: under Homebrew's node, npm links its command at the same path and
+# refuses to overwrite one it didn't make. So nobody may lose the CLI they had if npm then fails (#240):
+#   - before: npm must fetch the package's version, which needs npm, its node and the network to work;
+#   - during: HOMEBREW_NO_AUTOREMOVE, or brew also removes a node that only this formula had asked for;
+#   - after: a failed install puts the Homebrew copy back (restore_brew_cli).
+npm_can_replace() {
+  local label="$1" package="$2"
+  if npm view "${package}@latest" version >/dev/null 2>&1; then
+    return 0
+  fi
+  warn "npm can't fetch $label now; keeping the Homebrew copy. Run this script again later"
+  csa_todo_add 43 "Run this script again: npm could not fetch $label, so the Homebrew copy was kept" - - || true
+  return 1
+}
+
+restore_brew_cli() {
+  local label="$1" package="$2" name="$3"
+  info "Putting $label back from Homebrew"
+  if ! brew install "$name"; then
+    warn "$label is not installed now. Install it with: npm install -g $package"
+    csa_todo_add 43 "Install $label, which could not be moved to npm" - "npm install -g $package" || true
+  fi
+}
+
 migrate_codex() {
   if [[ "$codex_needs_migration" == "brew" ]]; then
+    npm_can_replace "Codex CLI" @openai/codex || return 1
     info "Removing Codex CLI from Homebrew (migrating to npm)"
-    brew uninstall "--${codex_brew_kind:-cask}" codex || warn "brew uninstall codex failed; continuing"
+    HOMEBREW_NO_AUTOREMOVE=1 brew uninstall "--${codex_brew_kind:-cask}" codex || warn "brew uninstall codex failed; continuing"
   fi
 }
 
 migrate_gemini() {
   if [[ "$gemini_needs_migration" == "brew" ]]; then
+    npm_can_replace "Gemini CLI" @google/gemini-cli || return 1
     info "Removing Gemini CLI from Homebrew (migrating to npm)"
-    brew uninstall --formula gemini-cli 2>/dev/null \
-      || brew uninstall --cask gemini-cli 2>/dev/null \
+    HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --formula gemini-cli 2>/dev/null \
+      || HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --cask gemini-cli 2>/dev/null \
       || warn "brew uninstall gemini-cli failed; continuing"
   fi
 }
@@ -2988,7 +3014,7 @@ install_codex() {
   fi
 
   if [[ -n "$codex_needs_migration" ]]; then
-    migrate_codex
+    migrate_codex || return 0  # the Homebrew copy was kept, and it said why
   fi
 
   # `install -g <pkg>@latest`, never `update -g <pkg>`: under Homebrew's node@24 the update
@@ -2998,7 +3024,12 @@ install_codex() {
     csa_npm install -g @openai/codex@latest || warn "Failed to update Codex CLI"
   else
     info "Installing Codex CLI"
-    csa_npm install -g @openai/codex@latest || warn "Failed to install Codex CLI"
+    if ! csa_npm install -g @openai/codex@latest; then
+      warn "Failed to install Codex CLI"
+      if [[ -n "$codex_needs_migration" ]]; then
+        restore_brew_cli "Codex CLI" @openai/codex codex
+      fi
+    fi
   fi
 }
 
@@ -3013,7 +3044,7 @@ install_gemini() {
   fi
 
   if [[ -n "$gemini_needs_migration" ]]; then
-    migrate_gemini
+    migrate_gemini || return 0  # the Homebrew copy was kept, and it said why
   fi
 
   # @latest, never `update -g`, for the reason install_codex gives (#153).
@@ -3022,7 +3053,12 @@ install_gemini() {
     csa_npm install -g @google/gemini-cli@latest || warn "Failed to update Gemini CLI"
   else
     info "Installing Gemini CLI"
-    csa_npm install -g @google/gemini-cli@latest || warn "Failed to install Gemini CLI"
+    if ! csa_npm install -g @google/gemini-cli@latest; then
+      warn "Failed to install Gemini CLI"
+      if [[ -n "$gemini_needs_migration" ]]; then
+        restore_brew_cli "Gemini CLI" @google/gemini-cli gemini-cli
+      fi
+    fi
   fi
 }
 

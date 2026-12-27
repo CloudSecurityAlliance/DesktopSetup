@@ -83,7 +83,8 @@ info() { echo "INFO $*"; }
 warn() { echo "WARN $*"; }
 has_command() { command -v "$1" >/dev/null 2>&1; }
 ensure_brew_in_path() { :; }
-npm() { return 1; }
+npm() { [[ "$1" == view && '@@NPM@@' == yes ]]; }
+csa_todo_add() { :; }
 if [[ '@@BREW@@' == yes ]]; then
   brew() {
     echo "brew $*" >> "$LOG"
@@ -103,7 +104,7 @@ copilot_needs_migration=""
 @@FUNCTIONS@@
 detect_migrations
 echo "CSA_TEST_CODEX=[$codex_needs_migration]"
-migrate_codex
+migrate_codex || true
 """
 
 
@@ -114,11 +115,11 @@ def extract(text: str, name: str) -> str:
     return match.group(0)
 
 
-NEW_FUNCTIONS = extract(TEXT, "detect_migrations") + "\n" + extract(TEXT, "migrate_codex")
+NEW_FUNCTIONS = extract(TEXT, "detect_migrations") + "\n" + extract(TEXT, "npm_can_replace") + "\n" + extract(TEXT, "migrate_codex")
 
 
 def run(*, brew: bool = True, casks: tuple[str, ...] = (), formulas: tuple[str, ...] = (),
-        old: bool = False) -> tuple[str, list[str]]:
+        old: bool = False, npm: bool = True) -> tuple[str, list[str]]:
     """(codex_needs_migration, the `brew uninstall` calls made)."""
     work = tempfile.mkdtemp(prefix="csa-codex-")
     try:
@@ -126,6 +127,7 @@ def run(*, brew: bool = True, casks: tuple[str, ...] = (), formulas: tuple[str, 
         log.write_text("", encoding="utf-8")
         script = (DRIVER.replace("@@LOG@@", str(log))
                   .replace("@@BREW@@", "yes" if brew else "no")
+                  .replace("@@NPM@@", "yes" if npm else "no")
                   .replace("@@CASKS@@", " ".join(casks) or "''")
                   .replace("@@FORMULAS@@", " ".join(formulas) or "''")
                   .replace("@@FUNCTIONS@@", OLD_FUNCTIONS if old else NEW_FUNCTIONS))
@@ -149,6 +151,8 @@ CASES = [
      dict(casks=("codex",)), ("brew", ["brew uninstall --cask codex"])),
     ("the formula (Homebrew until 2025-10-17) is migrated with `uninstall --formula`",
      dict(formulas=("codex",)), ("brew", ["brew uninstall --formula codex"])),
+    ("npm can't fetch the package: the Homebrew Codex is kept (#240)",
+     dict(casks=("codex",), npm=False), ("brew", [])),
     ("no Homebrew Codex: nothing to migrate, nothing uninstalled",
      dict(casks=("chatgpt",), formulas=("gemini-cli",)), ("", [])),
     ("no Homebrew at all: nothing to migrate, nothing uninstalled",

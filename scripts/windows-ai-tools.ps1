@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:47Z"
+$ScriptVersion = "2026-12-27T04:58Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1341,7 +1341,9 @@ function Test-CodexInstalledViaWinget {
 function Migrate-Codex {
     if ($script:codexMigration -eq "winget") {
         Write-Info "Removing Codex CLI from winget (migrating to npm)"
-        try { winget uninstall --id OpenAI.Codex --accept-source-agreements } catch { Write-Warn "winget uninstall codex failed; continuing" }
+        # --exact, or the id could also match ChatGPT Desktop's (see above).
+        $null = Invoke-NativeShow { winget uninstall --exact --id OpenAI.Codex --accept-source-agreements }
+        if ($LASTEXITCODE -ne 0) { Write-Warn "winget uninstall codex failed; continuing" }
     }
 }
 
@@ -2216,16 +2218,11 @@ function Install-Claude {
 }
 
 function Install-Codex {
-    # The to-do keeps the skip from scrolling past unseen (#232). Checked before the migration,
-    # which uninstalls the winget copy: without npm nothing could replace it.
+    # The to-do keeps the skip from scrolling past unseen (#232).
     if (-not (Has-Command npm)) {
         Write-Warn "npm not found; skipping Codex CLI. Install Node.js with npm, then run this script again"
         $null = Add-CsaTodo 43 "Install Node.js with npm, then run this script again: Codex CLI was skipped"
         return
-    }
-
-    if ($script:codexMigration) {
-        Migrate-Codex
     }
 
     # `install -g <pkg>@latest`, never `update -g <pkg>` (#153): npm updates only what npm
@@ -2238,7 +2235,13 @@ function Install-Codex {
     } else {
         Write-Info "Installing Codex CLI"
         $null = Invoke-NativeNpm { npm install -g @openai/codex@latest }
-        if ($LASTEXITCODE -ne 0) { Write-Warn "Failed to install Codex CLI" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "Failed to install Codex CLI"
+        } elseif ($script:codexMigration) {
+            # Only now, or a failed install would leave no Codex at all (#240). The two copies can
+            # stand side by side here: winget links commands in its own folder, not npm's.
+            Migrate-Codex
+        }
     }
 }
 

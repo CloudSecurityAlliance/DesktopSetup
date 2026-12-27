@@ -277,6 +277,39 @@ def main() -> int:
         check(calls == "", f"the Homebrew {tool} is left installed (brew was called with: {calls.strip() or 'nothing'})")
         check(f"WARN: npm not found; skipping {tool}." in out, f"it says it skipped {tool}")
 
+    # An npm install that fails after the Homebrew copy went must bring that copy back (#240). `view`
+    # succeeds and `install` fails, which is the case the check before the uninstall can't see.
+    for func, tool, var, name in (("install_codex", "Codex CLI", "codex_needs_migration", "codex"),
+                                  ("install_gemini", "Gemini CLI", "gemini_needs_migration", "gemini-cli")):
+        for back in (True, False):
+            print(f"\nmacos-ai-tools.sh :: {func}: npm fails after the uninstall, brew install {'works' if back else 'fails too'} (#240)")
+            source = ROOT / "scripts" / "macos-ai-tools.sh"
+            with tempfile.TemporaryDirectory() as td:
+                tmp = pathlib.Path(td)
+                harness = ("#!/usr/bin/env bash\nset -euo pipefail\n"
+                           + extract(source, "has_command") + "\n"
+                           + 'info() { echo "INFO: $*"; }\nwarn() { echo "WARN: $*"; }\n'
+                             'csa_todo_add() { echo "TODO: $2 [$4]"; }\n'
+                             'npm() { [[ "$1" == view ]]; }\ncsa_npm() { return 1; }\n'
+                             'brew() { echo "BREW: $* autoremove=${HOMEBREW_NO_AUTOREMOVE:-on}"; '
+                             + ("" if back else '[[ "$1" != install ]]; ') + '}\n'
+                             'codex_needs_migration=""\ngemini_needs_migration=""\n'
+                           + f'{var}=brew\ncodex_brew_kind=cask\n'
+                           + "\n".join(extract(source, f) for f in ("npm_can_replace", "restore_brew_cli",
+                                                                   func.replace("install_", "migrate_"), func))
+                           + f"\n{func}\necho SURVIVED\n")
+                h = tmp / "h.sh"
+                h.write_text(harness, encoding="utf-8")
+                p = subprocess.run([BASH, str(h)], capture_output=True, text=True,
+                                   env={**base_env(), "PATH": "/usr/bin:/bin", "HOME": str(tmp)})
+                out = p.stdout + p.stderr
+            check("SURVIVED" in out and p.returncode == 0, f"the run carries on (rc {p.returncode})")
+            check("BREW: uninstall" in out and "autoremove=on" not in out.split("BREW: install")[0],
+                  "the uninstall leaves node alone")
+            check(f"BREW: install {name} " in out, f"the Homebrew {tool} is put back")
+            check(("TODO:" not in out) if back else (f"WARN: {tool} is not installed now" in out and "[npm install -g @" in out),
+                  "nothing is left to do" if back else "with both gone, it says so and what to run")
+
     # ---- the summary's npm row says "not found" instead of being blank (#232) ----
     # The summary's own `if has_command node; then ... fi` block, taken from each script and run
     # with a stub node and, in the second run, a stub npm. get_version pipes through `head`, so a
