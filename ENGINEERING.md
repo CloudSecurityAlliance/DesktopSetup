@@ -61,7 +61,7 @@ Ten scripts, five macOS/Windows pairs. Each is self-contained and idempotent.
 | macOS | Windows | What |
 |---|---|---|
 | `macos-work-tools.sh` | `windows-work-tools.ps1` | Core work apps (1Password, Slack, Zoom, Chrome, Office, Git, GitHub CLI) plus an optional dev profile (VS Code, AWS CLI, Wrangler) |
-| `macos-ai-tools.sh` | `windows-ai-tools.ps1` | The AI layer: Claude, ChatGPT, Gemini and Copilot desktop apps ([why each source](docs/desktop-ai-apps.md)); Claude Code, Codex and Gemini CLIs; uv, Python, Node; the doc toolchain; plugin marketplaces; the CSA MCP server; and every internal CSA MCP server |
+| `macos-ai-tools.sh` | `windows-ai-tools.ps1` | The AI layer: Claude, ChatGPT, Gemini and Copilot desktop apps ([why each source](docs/desktop-ai-apps.md)); Claude Code, Codex and Antigravity CLIs, and a Gemini CLI that is already there; uv, Python, Node; the doc toolchain; plugin marketplaces; the CSA MCP server; and every internal CSA MCP server |
 | `macos-update.sh` | `windows-update.ps1` | Update everything — Homebrew/winget, npm globals, pip, `claude update` — then the plugin and MCP sync. Snapshots versions first, for rollback |
 | `macos-plugins.sh` | `windows-plugins.ps1` | **The CSA layer only**: plugins *and* every CSA MCP server, with no Homebrew/winget/npm/pip. The fast path |
 | `clone-and-claude.sh` | `clone-and-claude.ps1` | Clone a CSA repo into `~/GitHub/Org/Repo` and print how to start Claude Code |
@@ -291,7 +291,9 @@ Four consequences worth keeping:
 ### Install strategy
 
 Homebrew/winget for system tools and desktop apps; the native installer for Claude Code (it
-auto-updates); npm for the Codex and Gemini CLIs and for Wrangler; **uv for Python**.
+auto-updates); Google's install script for Antigravity CLI, with a signature check
+([ADR-009](DECISIONS-ADR.md)); npm for Codex, Wrangler and a Gemini CLI that is already there;
+**uv for Python**.
 
 - **Python comes from uv, Homebrew/winget as fallback**
   ([DEC-012](https://github.com/CloudSecurityAlliance-Internal/CINO-Engineering/blob/main/DECISIONS.md)).

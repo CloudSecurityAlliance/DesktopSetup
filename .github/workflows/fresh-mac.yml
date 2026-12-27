@@ -10,7 +10,8 @@ name: fresh-mac
 # Each job runs one installer unattended from a user's terminal: a zsh login shell started with
 # `env -i`, so nothing of the runner's environment (its PATH, GITHUB_TOKEN) reaches it. It then
 # checks three things: a new terminal finds /opt/homebrew/bin/brew, the installer exits 0, and a
-# second run changes no shell startup file.
+# second run changes no shell startup file. The AI tools job also checks the real Antigravity CLI:
+# installed, signed by Google, and still so after `agy update` (#167).
 #
 # The installers fetch a few of their companions from main (CSA_RAW_BASE), so those parts test
 # main's copy, not the PR's. Merges don't wait for this workflow (#220's local gate). A failure
@@ -148,6 +149,20 @@ jobs:
           else
             echo "found through a startup file:"; grep -Hn 'brew shellenv' ~/.zprofile ~/.zshrc ~/.zshenv ~/.zlogin 2>/dev/null || true
           fi
+
+      - name: Antigravity CLI is installed, signed by Google, and can update itself
+        if: matrix.script == 'macos-ai-tools.sh'
+        run: |
+          agy="$HOME/.local/bin/agy"
+          eval "$(sed -n '/^agy_signed_by_google() {/,/^}/p' "$GITHUB_WORKSPACE/scripts/macos-ai-tools.sh")"
+          [ -x "$agy" ] || { echo "::error::the installer left no $agy"; exit 1; }
+          codesign -dv "$agy" 2>&1 | grep -E 'Identifier|TeamIdentifier'
+          agy_signed_by_google "$agy" || { echo "::error::the signature check refuses the real agy"; exit 1; }
+          # A control: the same check must refuse a program somebody else signed.
+          if agy_signed_by_google /bin/ls; then echo "::error::the signature check accepts Apple's ls"; exit 1; fi
+          "$agy" --version </dev/null
+          "$agy" update </dev/null
+          agy_signed_by_google "$agy" || { echo "::error::agy is not signed by Google after agy update"; exit 1; }
 
       - name: A second run changes no startup file
         run: |

@@ -514,7 +514,7 @@ INSTALLERS = [
     ("macos-ai-tools.sh", "install_codex", 'codex_needs_migration=""\ninstall_codex',
      "codex", ["-g", "@openai/codex@latest"]),
     ("macos-ai-tools.sh", "install_gemini", 'gemini_needs_migration=""\ninstall_gemini',
-     "gemini", ["-g", "@google/gemini-cli@latest"]),
+     "gemini", ["-g", "@google/gemini-cli@latest"]),   # when it is installed; never added (#167)
     ("macos-work-tools.sh", "install_npm_package",
      'install_npm_package "Wrangler" "wrangler" "wrangler"', "wrangler", ["-g", "wrangler@latest"]),
 ]
@@ -532,8 +532,8 @@ def installer_findings(funcs: list[str], call: str, cli: str, expected: list[str
         r = run(funcs, call, tools=(cli,) if present else ())
         if not never_updates(r):
             bad.append(f"{state}: ran `npm update`: {r['calls']}")
-        if installs(r) != [expected]:
-            bad.append(f"{state}: expected exactly one `install {' '.join(expected)}`, "
+        if installs(r) != ([expected] if present or cli != "gemini" else []):
+            bad.append(f"{state}: expected exactly one `install {' '.join(expected)}`, or none for an absent gemini, "
                        f"got {r['calls']}")
         if not (r["rc"] == 0 and "SURVIVED" in r["out"]):
             bad.append(f"{state}: did not complete (rc={r['rc']}): {r['out'][-200:]!r}")

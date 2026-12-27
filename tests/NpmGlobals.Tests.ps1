@@ -387,12 +387,12 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
         Should -Invoke Write-Warn -Times 0 -Exactly
     }
 
-    It 'runs the same command when it is not' {
+    It 'installs Codex when it is not there, and not the Gemini CLI: Antigravity CLI replaces it (#167)' {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'codex' -or $Name -eq 'gemini' }
         Reset-FakeNpm
         Install-Codex
         Install-Gemini
-        @($global:NpmCalls) | Should -Be @('install -g @openai/codex@latest', 'install -g @google/gemini-cli@latest')
+        @($global:NpmCalls) | Should -Be @('install -g @openai/codex@latest')
     }
 
     It 'warns when the install fails' {
@@ -439,6 +439,7 @@ Describe 'windows-ai-tools.ps1: the Codex and Gemini installers' {
 
     It 'with no npm, says what to do and puts each skipped CLI on the to-do list (#232)' {
         Mock Has-Command { $false } -ParameterFilter { $Name -eq 'npm' }
+        Mock Has-Command { $true } -ParameterFilter { $Name -eq 'gemini' }   # only an installed one is updated
         Mock Add-CsaTodo { $true }
         Reset-FakeNpm
         Install-Codex
@@ -541,7 +542,7 @@ Describe "Get-NpmForecast: the plan's forecast of npm (#235)" {
         $text = Get-Content -Raw "$PSScriptRoot/../scripts/$Script"
         [regex]::Matches($text, '(?m)^\s*\$npmForecast = Get-NpmForecast\r?$').Count | Should -Be 1
         $text.IndexOf('$npmForecast = Get-NpmForecast') | Should -BeLessThan $text.IndexOf('$npmForecast -eq') -Because 'no row may read it before it is set (#241)'
-        $chain = '(?m)^\s*if \(\$npmForecast -eq ''missing''\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found[^\r\n]*\r?\n' +
+        $chain = '(?m)^\s*(?:\} else)?if \(\$npmForecast -eq ''missing''\) \{\r?\n\s*Write-Host "[^"\r\n]*skip: npm not found[^\r\n]*\r?\n' +
                  '\s*\} elseif \(\$npmForecast -eq ''unsure''\) \{'
         [regex]::Matches($text, $chain).Count | Should -Be $Rows
         # Each npm-not-found row names its own tool, once.

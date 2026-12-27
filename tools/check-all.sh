@@ -157,6 +157,9 @@ check python3 tests/test_running_clients.py
 step "a Homebrew Codex CLI is migrated whether it is a cask or a formula"
 check python3 tests/test_codex_migration.py
 
+step "Antigravity CLI is kept only when Google signed it"
+check python3 tests/test_antigravity.py
+
 step "the old Claude Code goes only after the new one runs"
 check python3 tests/test_claude_migration.py
 

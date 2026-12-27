@@ -6,8 +6,9 @@
 #   2. Global npm packages (Codex, Gemini, Wrangler)
 #   3. pip itself and every outdated pip package
 #   4. Claude Code — via `claude update`
-#   5. CSA plugin marketplaces, default plugins, and the CSA MCP server
-#   6. CSA-internal MCP servers, for accounts with CSA-Internal access
+#   5. Antigravity CLI — via `agy update`, then Google's signature is checked
+#   6. CSA plugin marketplaces, default plugins, and the CSA MCP server
+#   7. CSA-internal MCP servers, for accounts with CSA-Internal access
 #
 # Before updating, saves a snapshot of installed versions to:
 #   %LOCALAPPDATA%\CSA-DesktopSetup\pre-update-<timestamp>.txt
@@ -17,7 +18,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T07:03Z"
+$ScriptVersion = "2026-12-27T08:24Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1715,6 +1716,29 @@ function Update-ClaudeCode {
     if ($LASTEXITCODE -ne 0) { Write-Warn "claude update failed; continuing" }
 }
 
+# Google's install script and `agy update` check a download only against a checksum from the same server.
+# The signature is what says Google made it (measured on agy 1.6.4, 2026-12-27: O=Google LLC; #167).
+function Test-AgySignedByGoogle {
+    param([string]$Path)
+    $signature = Get-AuthenticodeSignature -FilePath $Path
+    if ([string]$signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) { return $false }
+    $dn = New-Object System.Security.Cryptography.X509Certificates.X500DistinguishedName ([string]$signature.SignerCertificate.Subject)
+    $parts = $dn.Decode([System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseNewLines) -split "`r?`n"
+    return $parts -ccontains 'O=Google LLC'
+}
+
+function Update-Antigravity {
+    $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+    if (-not (Test-Path -LiteralPath $agy)) { return }
+
+    Write-Info "Updating Antigravity CLI"
+    $null = Invoke-NativeShow { & $agy update }
+    if ($LASTEXITCODE -ne 0) { Write-Warn "agy update failed; continuing" }
+    if (-not (Test-AgySignedByGoogle $agy)) {
+        Write-Warn "Antigravity CLI is not signed by Google. Don't run it: delete $agy and tell CSA IT"
+    }
+}
+
 # ── Preflight ───────────────────────────────────────────────────────
 
 # The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
@@ -1772,6 +1796,9 @@ function Show-Preflight {
     else                    { Write-Host "  pip packages       : skipped (Python not installed)" }
     if (Has-Command claude) { Write-Host "  Claude Code        : claude update" }
     else                    { Write-Host "  Claude Code        : skipped (claude not installed)" }
+    # Only the copy Google's install script makes; winget keeps its own.
+    if (Test-Path -LiteralPath "$env:LOCALAPPDATA\agy\bin\agy.exe") { Write-Host "  Antigravity CLI    : agy update, then check Google's signature" }
+    else                    { Write-Host "  Antigravity CLI    : skipped (not installed)" }
 
     Write-Host "  Conversation history: kept for at least 90 days: set where nothing is set; a shorter period of your own is only raised if you say yes"
     Show-CsaHistoryPreview
@@ -1821,6 +1848,7 @@ function Show-Summary {
         @{ Label = "pip ..............."; Cmd = 'python'; Call = { python -m pip --version } },
         @{ Label = "Claude Code ......."; Cmd = 'claude'; Call = { claude --version } },
         @{ Label = "Codex CLI ........."; Cmd = 'codex';  Call = { codex --version } },
+        @{ Label = "Antigravity CLI ..."; Cmd = 'agy';    Call = { agy --version } },
         @{ Label = "Gemini CLI ........"; Cmd = 'gemini'; Call = { gemini --version } }
     )
     foreach ($p in $probes) {
@@ -1950,6 +1978,7 @@ function Main {
     Update-Npm
     Update-Python
     Update-ClaudeCode
+    Update-Antigravity
     Setup-HistoryRetention
     Setup-PluginMarketplaces
     Install-Plugins

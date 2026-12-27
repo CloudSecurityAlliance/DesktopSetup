@@ -274,3 +274,34 @@ person's choice. Upgrading a copy the person already has is safe, so `windows-up
 Windows job and `tools/check-all.sh` run Pester under each. No Windows tool may require 7. direnv
 on Windows ([#215](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/215)), whose hook
 needs 7.2, can only be offered to someone who already runs 7.
+
+## ADR-009: Antigravity CLI comes from Google's install script, checked by its signature
+
+**Status:** Active · **Date:** 2026-12-27
+([#167](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/167); decisions on
+[#171](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/171))
+
+**Context.** Since 2026-06-18 the Gemini CLI refuses personal Google accounts, and Google moved those
+users to Antigravity CLI (`agy`). A CSA Google Workspace account signs in to `agy`. The desktop apps
+come from Homebrew and winget, and `agy` is in both.
+
+**Decision (maintainer).** Install `agy` with Google's own script on both platforms, and update it with
+`agy update`. After each, require Google's signature: Apple team `EQHXZ8M8AV` on macOS, a valid
+Authenticode signature by `O=Google LLC` on Windows. A Gemini CLI that is already there is kept up to
+date and never added. The to-do list says to sign in with the CSA account, never a personal one for
+CSA data.
+
+**Rationale.** It is the vendor's build where the vendor's updater expects it, as with Claude Code.
+Google's script checks the download only against a checksum from the same server, so the signature is
+the one independent proof of who made it.
+
+**Rejected alternatives.**
+- *Homebrew cask or winget.* `agy` updates itself, so two updaters would own one file, and both entries
+  are community-maintained.
+- *npm.* Google publishes nothing there; the likely names belong to third parties.
+- *The `agy` inside Gemini.app.* It lags, is macOS only, and sits in a signed bundle.
+
+**Consequences.** Google's script runs `agy install` before our check can, so a bad file would run once
+before it is removed. `agy install` adds its folder to every shell profile, and macOS offers no way to
+turn that off. The CSA MCP servers are not registered with `agy` by this change: that is CSA-Plugins'
+setup scripts.

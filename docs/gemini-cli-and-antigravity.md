@@ -3,8 +3,11 @@
 Researched 2026-11-12 for [#171](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/171),
 which blocks [#167](https://github.com/CloudSecurityAlliance/DesktopSetup/issues/167). An
 independent check of every claim followed the same day, and its corrections are applied here.
-**No script has changed.** The recommendation below is the AI's; the three decisions at the end
-are the CINO's.
+The recommendation below is the AI's; the three decisions at the end are the CINO's.
+
+**Since then:** the CINO decided all three (#171, 2026-12-22 and 23), and #167 built it: see
+[ADR-009](../DECISIONS-ADR.md). `agy.exe` 1.6.4 was measured on Windows on 2026-12-27: it carries a valid
+Authenticode signature by `O=Google LLC`. The rest of this page is as it was researched.
 
 **Every claim carries one of six labels:**
 

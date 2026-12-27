@@ -25,14 +25,15 @@
 #      cask; Edge's updater keeps it current) — see docs/desktop-ai-apps.md
 #  14. Claude Code (native installer, auto-updates)
 #  15. OpenAI Codex CLI (via npm)
-#  16. Google Gemini CLI (via npm)
+#  16. Google Antigravity CLI, `agy` (Google's install script, auto-updates)
+#  17. Google Gemini CLI (via npm): updated where it is installed, no longer added
 #
 # Usage:
 #   (s="$(curl -fsSL -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/CloudSecurityAlliance/DesktopSetup/HEAD/scripts/macos-ai-tools.sh)" && bash -c "$s")
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T07:32Z"
+SCRIPT_VERSION="2026-12-27T08:24Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1009,8 +1010,17 @@ preflight() {
     echo "  Codex CLI ......... install via npm"
   fi
 
+  # Antigravity CLI, which replaces the Gemini CLI on new machines (#167)
+  if has_command agy; then
+    echo "  Antigravity CLI ... installed ($(get_version agy --version)); updates itself"
+  else
+    echo "  Antigravity CLI ... install with Google's install script, then check Google's signature"
+  fi
+
   # Gemini
-  if [[ "$forecast" == missing ]]; then
+  if [[ -z "$gemini_needs_migration" ]] && ! has_command gemini; then
+    echo "  Gemini CLI ........ not installed, and no longer added: Antigravity CLI replaces it"
+  elif [[ "$forecast" == missing ]]; then
     echo "  Gemini CLI ........ skip: npm not found (install Node.js with npm, then run this script again)"
   elif [[ "$forecast" == unsure ]]; then
     # The migration uninstalls the Homebrew copy before the npm install, so the plan says so.
@@ -1021,10 +1031,8 @@ preflight() {
     fi
   elif [[ -n "$gemini_needs_migration" ]]; then
     echo "  Gemini CLI ........ migrate from Homebrew → npm (settings preserved)"
-  elif has_command gemini; then
-    echo "  Gemini CLI ........ installed ($(get_version gemini --version)); update to latest via npm"
   else
-    echo "  Gemini CLI ........ install via npm"
+    echo "  Gemini CLI ........ installed ($(get_version gemini --version)); update to latest via npm"
   fi
 
   # Claude Code flicker fix
@@ -3057,7 +3065,40 @@ install_codex() {
   fi
 }
 
+# Google's install script and `agy update` check a download only against a checksum from the same server.
+# The signature is what says Google made it: Apple team EQHXZ8M8AV (#171).
+agy_signed_by_google() {
+  codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$1" >/dev/null 2>&1
+}
+
+install_antigravity() {
+  local agy="$HOME/.local/bin/agy"
+  if has_command agy || [[ -x "$agy" ]]; then
+    info "Antigravity CLI already installed; skipping (it updates itself)"
+    return 0
+  fi
+  info "Installing Antigravity CLI (Google's install script)"
+  if ! curl -fsSL https://antigravity.google/cli/install.sh | bash || [[ ! -x "$agy" ]]; then
+    warn "Failed to install Antigravity CLI"
+    csa_todo_add 43 "Run this script again: Antigravity CLI could not be installed" - - || true
+    return 0
+  fi
+  if ! agy_signed_by_google "$agy"; then
+    rm -f "$agy"
+    warn "Antigravity CLI was removed: the file that arrived is not signed by Google"
+    csa_todo_add 43 "Tell CSA IT: the Antigravity CLI download was not signed by Google, so it was removed" - - || true
+    return 0
+  fi
+  export PATH="$HOME/.local/bin:$PATH"
+  csa_todo_add 20 "Sign in to Antigravity CLI with your CSA Google account, then check that /config shows Enable Telemetry off. Don't use a personal account with CSA data: its terms let Google staff review what is sent. If your CSA account is refused, ask CSA IT" - "agy" || true
+}
+
+# Only a Gemini CLI that is already there: Google moved personal accounts to Antigravity CLI, which new
+# machines get instead (#167). It still serves paid API keys and Code Assist licences, so it stays.
 install_gemini() {
+  if [[ -z "$gemini_needs_migration" ]] && ! has_command gemini; then
+    return 0
+  fi
   # Skip, and carry on: a `return 1` here ended the whole run under `set -e`, right after saying
   # it was skipping (#232). The to-do keeps the skip from scrolling past unseen. Checked before
   # the migration, which uninstalls the Homebrew copy: without npm nothing could replace it.
@@ -3072,16 +3113,11 @@ install_gemini() {
   fi
 
   # @latest, never `update -g`, for the reason install_codex gives (#153).
-  if [[ -z "$gemini_needs_migration" ]] && has_command gemini; then
-    info "Updating Gemini CLI"
-    csa_npm install -g @google/gemini-cli@latest || warn "Failed to update Gemini CLI"
-  else
-    info "Installing Gemini CLI"
-    if ! csa_npm install -g @google/gemini-cli@latest; then
-      warn "Failed to install Gemini CLI"
-      if [[ -n "$gemini_needs_migration" ]]; then
-        restore_brew_cli "Gemini CLI" @google/gemini-cli gemini-cli
-      fi
+  info "Updating Gemini CLI"
+  if ! csa_npm install -g @google/gemini-cli@latest; then
+    warn "Failed to update Gemini CLI"
+    if [[ -n "$gemini_needs_migration" ]]; then
+      restore_brew_cli "Gemini CLI" @google/gemini-cli gemini-cli
     fi
   fi
 }
@@ -3925,6 +3961,9 @@ summary() {
   if has_command codex; then
     echo "  Codex CLI ......... $(get_version codex --version)"
   fi
+  if has_command agy; then
+    echo "  Antigravity CLI ... $(get_version agy --version)"
+  fi
   if has_command gemini; then
     echo "  Gemini CLI ........ $(get_version gemini --version)"
   fi
@@ -4092,6 +4131,7 @@ main() {
   install_copilot_desktop
   install_claude
   install_codex
+  install_antigravity
   install_gemini
   setup_claude_env
   setup_history_retention
