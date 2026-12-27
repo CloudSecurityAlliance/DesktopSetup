@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T05:27Z"
+$ScriptVersion = "2026-12-27T05:30Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -606,23 +606,26 @@ function Confirm-Step {
 
 # Take in what an install added to the registry's PATH, and keep what this window already had. It used to
 # replace the window's PATH, so a Node that only this window had (fnm's, a portable one) was in the plan
-# and gone from the run, which then installed a second one (#238). What is new goes first, so the copy just
-# installed is the one that runs.
+# and gone from the run, which then installed a second one (#238). New Machine folders go first, so the
+# copy just installed is the one that runs. New User folders go last: anyone can write to those, and they
+# must not come before Windows' own.
 function Refresh-Path {
-    param([string]$Registry = ([System.Environment]::GetEnvironmentVariable("PATH", "Machine") + ";" +
-                               [System.Environment]::GetEnvironmentVariable("PATH", "User")))
+    param([string]$Machine = [System.Environment]::GetEnvironmentVariable("PATH", "Machine"),
+          [string]$User = [System.Environment]::GetEnvironmentVariable("PATH", "User"))
     $session = @($env:PATH -split ';' | Where-Object { $_ })
     $seen = @{}
     foreach ($dir in $session) { $seen[$dir.TrimEnd('\')] = $true }
-    $new = @(foreach ($dir in @($Registry -split ';' | Where-Object { $_ })) {
-        if (-not $seen[$dir.TrimEnd('\')]) { $seen[$dir.TrimEnd('\')] = $true; $dir }
-    })
-    $env:PATH = ($new + $session) -join ';'
+    $added = foreach ($scope in $Machine, $User) {
+        , @(foreach ($dir in @($scope -split ';' | Where-Object { $_ })) {
+            if (-not $seen[$dir.TrimEnd('\')]) { $seen[$dir.TrimEnd('\')] = $true; $dir }
+        })
+    }
+    $env:PATH = (@($added[0]) + $session + @($added[1])) -join ';'
 }
 
 # Is the program there after `winget install`? For one that is installed and current, winget says "no
 # newer version" (0x8A15002B) or "already installed" (0x8A150061), not 0. Measured with winget 1.30.
-function Test-WingetInstalled {
+function Test-WingetInstallWorked {
     return $LASTEXITCODE -in @(0, -1978335189, -1978335135)
 }
 
@@ -854,7 +857,7 @@ function Install-Git {
     } else {
         Write-Info "Installing Git via winget"
         $null = Invoke-NativeShow { winget install Git.Git --accept-package-agreements --accept-source-agreements }
-        if (-not (Test-WingetInstalled)) { Abort "Failed to install Git." }
+        if (-not (Test-WingetInstallWorked)) { Abort "Failed to install Git." }
         Use-ProgramFolder git "$env:ProgramFiles\Git\cmd"
     }
     Refresh-Path
@@ -899,7 +902,7 @@ function Set-LongPathSupport {
     Write-Info "Enabling Windows LongPathsEnabled (UAC prompt will appear)"
     $elevatedCmd = $manualCmd
     try {
-        Start-Process powershell -Verb RunAs `
+        Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs `
             -ArgumentList '-NoProfile', '-Command', $elevatedCmd `
             -Wait -ErrorAction Stop | Out-Null
     } catch {
@@ -934,7 +937,7 @@ function Install-GH {
     } else {
         Write-Info "Installing GitHub CLI via winget"
         $null = Invoke-NativeShow { winget install GitHub.cli --accept-package-agreements --accept-source-agreements }
-        if (-not (Test-WingetInstalled)) { Abort "Failed to install GitHub CLI." }
+        if (-not (Test-WingetInstallWorked)) { Abort "Failed to install GitHub CLI." }
         Use-ProgramFolder gh "$env:ProgramFiles\GitHub CLI"
     }
     Refresh-Path
@@ -991,7 +994,7 @@ function Install-Node {
         Write-Info "Installing Node.js LTS via winget"
     }
     $null = Invoke-NativeShow { winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements }
-    if (-not (Test-WingetInstalled)) { Abort "Failed to install Node.js." }
+    if (-not (Test-WingetInstallWorked)) { Abort "Failed to install Node.js." }
     Use-ProgramFolder node "$env:ProgramFiles\nodejs"
     Refresh-Path
 }

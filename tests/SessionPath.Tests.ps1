@@ -8,9 +8,9 @@ Describe '<_>: PATH during a run' -ForEach @('windows-ai-tools.ps1', 'windows-wo
     BeforeAll {
         $file = $_
         $text = (Get-Content -Raw (Resolve-Path "$PSScriptRoot/../scripts/$file").Path) -replace "`r`n", "`n"
-        foreach ($name in 'Has-Command', 'Refresh-Path', 'Test-WingetInstalled', 'Use-ProgramFolder', 'Install-Node') {
-            $found = [regex]::Match($text, "(?ms)^function $name \{.*?^\}")
-            if ($found.Success) { . ([scriptblock]::Create($found.Value)) }
+        foreach ($name in 'Has-Command', 'Refresh-Path', 'Test-WingetInstallWorked', 'Use-ProgramFolder', 'Install-Node') {
+            # Every definition, in order, so the last one wins here as it does in the script.
+            foreach ($found in [regex]::Matches($text, "(?ms)^function $name \{.*?^\}")) { . ([scriptblock]::Create($found.Value)) }
         }
         function Write-Info { param($Message) }
         function Write-Warn { param($Message) }
@@ -28,10 +28,18 @@ Describe '<_>: PATH during a run' -ForEach @('windows-ai-tools.ps1', 'windows-wo
         Refresh-Path
         ($env:PATH -split ';') | Should -Contain 'C:\fnm-node'
     }
-    It 'puts what an install added first, once, and leaves the rest in order' {
+    It 'puts new Machine folders first and new User folders last, once each, and keeps the order between' {
         $env:PATH = 'C:\mine;C:\Windows\;C:\tools'
-        Refresh-Path -Registry 'c:\windows;C:\new;;C:\tools\;C:\new\'
-        $env:PATH | Should -Be 'C:\new;C:\mine;C:\Windows\;C:\tools'
+        Refresh-Path -Machine 'c:\windows;C:\new;;C:\new\' -User 'C:\tools\;C:\Users\me\bin;C:\new'
+        $env:PATH | Should -Be 'C:\new;C:\mine;C:\Windows\;C:\tools;C:\Users\me\bin'
+    }
+    It 'changes nothing when there is nothing new' {
+        $env:PATH = 'C:\mine;C:\Windows'
+        Refresh-Path -Machine 'C:\Windows' -User ''
+        $env:PATH | Should -Be 'C:\mine;C:\Windows'
+    }
+    It 'starts the administrator step by its full path' {
+        $text | Should -Not -Match 'Start-Process\s+(-FilePath\s+)?["'']?(powershell|pwsh)\b'
     }
     It 'refreshes before the plan reads anything' {
         $plan = [regex]::Match($text, '(?ms)^function Show-Preflight \{\n(.*?)\n').Groups[1].Value
@@ -54,5 +62,15 @@ Describe '<_>: PATH during a run' -ForEach @('windows-ai-tools.ps1', 'windows-wo
         Mock Refresh-Path {}
         $script:WingetExit = -1978335212
         { Install-Node } | Should -Throw '*Failed to install Node.js*'
+    }
+}
+
+# PowerShell keeps the last definition and says nothing. A second Test-WingetInstalled in windows-work-tools.ps1
+# replaced the first, and a failed install went unnoticed (found by the review of #272).
+Describe 'every Windows script' {
+    It '<Name> defines each function once' -ForEach @(Get-ChildItem "$PSScriptRoot/../scripts/*.ps1" | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }) {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+        $names = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object Name
+        @($names | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name) | Should -BeNullOrEmpty
     }
 }
