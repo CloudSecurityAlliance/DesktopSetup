@@ -22,7 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T03:47Z"
+$ScriptVersion = "2026-12-27T05:27Z"
 
 # ── App sets ────────────────────────────────────────────────────────
 # ONE list per profile, read by Select-Profile, Show-Preflight, Install-Core/Install-Dev,
@@ -604,10 +604,37 @@ function Confirm-Step {
     return ($reply -eq '' -or $reply -match '^[Yy]')
 }
 
+# Take in what an install added to the registry's PATH, and keep what this window already had. It used to
+# replace the window's PATH, so a Node that only this window had (fnm's, a portable one) was in the plan
+# and gone from the run, which then installed a second one (#238). What is new goes first, so the copy just
+# installed is the one that runs.
 function Refresh-Path {
-    $machinePath = [System.Environment]::GetEnvironmentVariable("PATH", "Machine")
-    $userPath = [System.Environment]::GetEnvironmentVariable("PATH", "User")
-    $env:PATH = "$machinePath;$userPath"
+    param([string]$Registry = ([System.Environment]::GetEnvironmentVariable("PATH", "Machine") + ";" +
+                               [System.Environment]::GetEnvironmentVariable("PATH", "User")))
+    $session = @($env:PATH -split ';' | Where-Object { $_ })
+    $seen = @{}
+    foreach ($dir in $session) { $seen[$dir.TrimEnd('\')] = $true }
+    $new = @(foreach ($dir in @($Registry -split ';' | Where-Object { $_ })) {
+        if (-not $seen[$dir.TrimEnd('\')]) { $seen[$dir.TrimEnd('\')] = $true; $dir }
+    })
+    $env:PATH = ($new + $session) -join ';'
+}
+
+# Is the program there after `winget install`? For one that is installed and current, winget says "no
+# newer version" (0x8A15002B) or "already installed" (0x8A150061), not 0. Measured with winget 1.30.
+function Test-WingetInstalled {
+    return $LASTEXITCODE -in @(0, -1978335189, -1978335135)
+}
+
+# The script asks winget to install a program when its command isn't on PATH. When winget already had it,
+# only the folder was missing from PATH (#238): use it from its folder, and say so.
+function Use-ProgramFolder {
+    param([string]$Command, [string]$Folder)
+    Refresh-Path
+    if (-not (Has-Command $Command) -and (Test-Path -LiteralPath $Folder)) {
+        $env:PATH = "$Folder;$env:PATH"
+        Write-Warn "$Command is installed, but its folder is not on your PATH. Add it, or new windows won't find it: $Folder"
+    }
 }
 
 function Test-WingetInstalled {
@@ -683,6 +710,7 @@ function Select-Profile {
 # ── Preflight ───────────────────────────────────────────────────────
 
 function Show-Preflight {
+    Refresh-Path  # so the plan reads the PATH the run will (#238)
     Write-Host ""
     Write-Info "Installation plan:"
     Write-Host ""
@@ -826,7 +854,8 @@ function Install-Git {
     } else {
         Write-Info "Installing Git via winget"
         $null = Invoke-NativeShow { winget install Git.Git --accept-package-agreements --accept-source-agreements }
-        if ($LASTEXITCODE -ne 0) { Abort "Failed to install Git." }
+        if (-not (Test-WingetInstalled)) { Abort "Failed to install Git." }
+        Use-ProgramFolder git "$env:ProgramFiles\Git\cmd"
     }
     Refresh-Path
 }
@@ -905,7 +934,8 @@ function Install-GH {
     } else {
         Write-Info "Installing GitHub CLI via winget"
         $null = Invoke-NativeShow { winget install GitHub.cli --accept-package-agreements --accept-source-agreements }
-        if ($LASTEXITCODE -ne 0) { Abort "Failed to install GitHub CLI." }
+        if (-not (Test-WingetInstalled)) { Abort "Failed to install GitHub CLI." }
+        Use-ProgramFolder gh "$env:ProgramFiles\GitHub CLI"
     }
     Refresh-Path
 }
@@ -961,7 +991,8 @@ function Install-Node {
         Write-Info "Installing Node.js LTS via winget"
     }
     $null = Invoke-NativeShow { winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements }
-    if ($LASTEXITCODE -ne 0) { Abort "Failed to install Node.js." }
+    if (-not (Test-WingetInstalled)) { Abort "Failed to install Node.js." }
+    Use-ProgramFolder node "$env:ProgramFiles\nodejs"
     Refresh-Path
 }
 
