@@ -173,6 +173,21 @@ def a_password_in_an_address_is_not_logged(texts: dict) -> None:
             "fatal: unable to access 'https://user:<redacted>@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30",
         "https://user:hunter2-access_token=1@mirror.example/a": "https://user:<redacted>@mirror.example/a",
         "https://mirror.example:8443?owner=dev@example.org": "https://mirror.example:8443?owner=dev@example.org",
+        "fatal: unable to access 'https://demo-token@mirror.example/r.git/': 403":
+            "fatal: unable to access 'https://<redacted>@mirror.example/r.git/': 403",
+        "http://demo-token:@mirror.example/r and https://demo-token:x-oauth-basic@github.com/o/r":
+            "http://<redacted>:@mirror.example/r and https://<redacted>:<redacted>@github.com/o/r",
+        "https://git@github.com/o/r https://github.com/o/r/@v1 ssh://deploy@mirror.example/r":
+            "https://git@github.com/o/r https://github.com/o/r/@v1 ssh://deploy@mirror.example/r",
+        "https://registry.npmjs.org/@openai/codex for dev@example.org":
+            "https://registry.npmjs.org/@openai/codex for dev@example.org",
+        "HTTPS://demo-token@mirror.example/r HTTP://demo-token:X-OAUTH-BASIC@mirror.example/r":
+            "HTTPS://<redacted>@mirror.example/r HTTP://<redacted>:<redacted>@mirror.example/r",
+        "https://git/@scope/pkg https://example.com,dev@example.org":
+            "https://git/@scope/pkg https://example.com,dev@example.org",
+        "['https://example.com','dev@example.org']":
+            "['https://example.com','dev@example.org']",
+        '["https://example.com","dev@example.org"]': '["https://example.com","dev@example.org"]',
     }
     for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "scripts").glob("*.sh")):
         text = texts.get(path.name) or path.read_text(encoding="utf-8")
@@ -205,6 +220,10 @@ MUTATIONS = (
     (settings_already_in_the_environment_are_kept, "read 08 as octal", "n=$((10#$n))", "n=$((n))"),
     (a_password_in_an_address_is_not_logged, "the redactor of 710fcf9",
      re.compile(r"    -e 's\|\(://.*\n"), ""),
+    (a_password_in_an_address_is_not_logged, "keep a token that is the whole user part (#244)",
+     re.compile(r"    -e 's\|\(https\?://\)\[.*\n"), ""),
+    (a_password_in_an_address_is_not_logged, "redact the user name git too",
+     re.compile(r"    -e 's\|\(https\?://\)git.*\n"), ""),
     (the_installers_use_it, "add one the plain way",
      'csa_marketplace_add "$repo"', 'claude plugin marketplace add "$repo"'),
 )

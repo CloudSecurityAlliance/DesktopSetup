@@ -23,7 +23,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-24T23:54Z"
+$ScriptVersion = "2026-12-27T03:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Registered in Setup-PluginMarketplaces regardless of whether
@@ -192,7 +192,11 @@ if ($CsaDebug) {
 # The key/value pattern tolerates the JSON shape ("client_secret": "..."), because the quote
 # between key and colon otherwise breaks the match - and that is exactly how a credentials
 # file is written.
+#
+# The first is for a token that is the address's whole user part, https://TOKEN@host, also with an
+# empty password or GitHub's x-oauth-basic (#244). `git` is a name, not a secret, and is kept.
 $CsaSecretPatterns = @(
+    '(?<keep>https?://)(?!git@)[^/:@?#\s,''<>]+(?=(:(x-oauth-basic)?)?@)',
     '(?<keep>://[^/:@?#\s]*:)[^/@?#\s]+(?=@)',
     '(?<keep>(oauth_token|client_secret|refresh_token|access_token|private_key)"?\s*[:=]\s*"?)[^\s,}"]+',
     '(?<keep>)(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})',
@@ -444,9 +448,17 @@ function Invoke-NativeOutput {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $result = & $Call 2>$null
-        $code = $LASTEXITCODE
-        Write-CsaNativeLog $Call $code ($result | Out-String)
+        # 0x8A150001 is winget's internal error, not its "not installed" (0x8A150014). While
+        # another winget runs, a query now and then fails with it: measured, 3 of 120 (#268). Read
+        # as an empty answer, it offered to install a Claude Desktop that was already there. Every
+        # caller only asks a question, so asking again is safe.
+        for ($try = 1; $true; $try++) {
+            $result = & $Call 2>$null
+            $code = $LASTEXITCODE
+            Write-CsaNativeLog $Call $code ($result | Out-String)
+            if ($code -ne -1978335231 -or $try -ge 4) { break }
+            Start-Sleep -Milliseconds (250 * $try)
+        }
         if ($code -ne 0) { return $null }
         return $result
     } catch {
@@ -900,7 +912,7 @@ function Register-CSAMcpServer {
 
 # The CSA servers whose setups will rebuild them, "<tool>: <reason>" each, for the plan (#199). It is
 # the setups' own test on Windows, read from the tool's folder: no importable package, a source other
-# than PyPI, or a Python other than the CSA one. Read-only.
+# than PyPI, a Python other than the CSA one, or one that is no longer there. Read-only.
 function Get-CsaToolRepairs {
     if (-not (Has-Command uv)) { return }
     $root = Invoke-NativeOutput { uv tool dir } | Select-Object -First 1
@@ -909,11 +921,13 @@ function Get-CsaToolRepairs {
         $tool = $setupName -replace '-setup\.ps1$', ''
         $dir = Join-Path $root $tool
         $cfg = Join-Path $dir 'pyvenv.cfg'
+        # uv writes UTF-8, which Windows PowerShell does not assume.
         # Not looked for first: a file that is missing or can't be read is an empty one, and is no
         # reason to stop the plan or to skip what the other one says.
-        $config = "$(Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue)"
-        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -ErrorAction SilentlyContinue)"
+        $config = "$(Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+        $receipt = "$(Get-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
         $found = [regex]::Match($config, '(?m)^version_info\s*=\s*(\d+\.\d+)')
+        $home_ = [regex]::Match($config, '(?m)^home\s*=\s*(.+?)\s*$')
         $packages = Get-ChildItem -LiteralPath (Join-Path $dir 'Lib\site-packages') -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($found.Success -and -not $packages) {
             "${tool}: its package is missing"
@@ -921,6 +935,9 @@ function Get-CsaToolRepairs {
             "${tool}: it is pinned, or not from PyPI, and is replaced by the current PyPI release"
         } elseif ($found.Success -and $found.Groups[1].Value -ne $CsaPythonPreferred) {
             "${tool}: it is Python $($found.Groups[1].Value)"
+        # The path is a string: Join-Path throws when its drive is not there, and would end the run.
+        } elseif ($home_.Success -and -not (Test-Path -LiteralPath "$($home_.Groups[1].Value)\python.exe" -ErrorAction SilentlyContinue)) {
+            "${tool}: the Python it runs on is gone"
         }
     }
 }

@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-23T16:05Z"
+SCRIPT_VERSION="2026-12-27T03:47Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -158,11 +158,18 @@ elif sed -u -E 's/a/a/' </dev/null >/dev/null 2>&1; then
   CSA_SED_UNBUF="-u"
 fi
 
+# The three https expressions: a token can be the address's whole user part, https://TOKEN@host,
+# also with an empty password or GitHub's x-oauth-basic (#244). `git` is a name, not a secret, so it
+# is set aside with a slash the middle one cannot cross, and put back. The byte 001 marks that slash
+# as ours, so a real https://git/@scope is left as it was.
 csa_redact() {
   # Unquoted on purpose: empty must expand to NO argument, not to an empty one.
   # shellcheck disable=SC2086
   sed ${CSA_SED_UNBUF} -E \
     -e 's/'$'\033''\[[0-9;]*m//g' \
+    -e 's|(https?://)git@|\1git/'$'\001''@|gI' \
+    -e 's|(https?://)[^/:@?#[:space:],"<>'"'"']+((:(x-oauth-basic)?)?@)|\1<redacted>\2|gI' \
+    -e 's|(https?://)git/'$'\001''@|\1git@|gI' \
     -e 's|(://[^/:@?#[:space:]]*:)[^/@?#[:space:]]+@|\1<redacted>@|g' \
     -e 's/(oauth_token|client_secret|refresh_token|access_token|private_key)("?[[:space:]]*[:=][[:space:]]*"?)[^[:space:],}"]+/\1\2<redacted>/gI' \
     -e 's/(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/<redacted>/g' \

@@ -11,10 +11,14 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         function Has-Command { param([string]$Name) $script:HasUv }
         function Invoke-NativeOutput { param([scriptblock]$Call) $script:Root }
         function script:New-Tool {
-            param([string]$Name, [string]$Python, [switch]$Husk, [string]$From = 'extras = ["server"]')
+            param([string]$Name, [string]$Python, [switch]$Husk, [switch]$NoPython, [string]$From = 'extras = ["server"]')
             $dir = Join-Path $script:Root $Name
             $null = New-Item -ItemType Directory -Force (Join-Path $dir 'Lib\site-packages')
-            Set-Content -LiteralPath (Join-Path $dir 'pyvenv.cfg') -Value "home = C:\py`nversion_info = $Python"
+            $home_ = Join-Path $script:Root 'a python'
+            if (-not (Test-Path -LiteralPath $home_)) { $null = New-Item -ItemType Directory $home_ }
+            [System.IO.File]::WriteAllText((Join-Path $home_ 'python.exe'), '')
+            if ($NoPython) { $home_ = Join-Path $script:Root 'no python' }
+            Set-Content -LiteralPath (Join-Path $dir 'pyvenv.cfg') -Value "home = $home_`nversion_info = $Python"
             Set-Content -LiteralPath (Join-Path $dir 'uv-receipt.toml') -Value "[tool]`nrequirements = [{ name = `"$Name`", $From }]"
             if (-not $Husk) { $null = New-Item -ItemType Directory -Force (Join-Path $dir 'Lib\site-packages\pkg') }
         }
@@ -34,6 +38,22 @@ Describe '<_>: CSA tool rebuilds in the plan' -ForEach @('windows-ai-tools.ps1',
         New-Tool 'csa-google-gmail-calendar' "$CsaPythonPreferred.2" -From 'directory = "C:/src/gmail"'
         $found = @(Get-CsaToolRepairs) | Sort-Object
         $found | Should -Be @('csa-google-gmail-calendar: it is pinned, or not from PyPI, and is replaced by the current PyPI release', 'csa-skilljar: its package is missing', 'csa-zendesk: it is Python 3.10')
+    }
+
+    It 'lists a tool whose own Python is gone, though the version is right' {
+        New-Tool 'csa-zendesk' "$CsaPythonPreferred.2" -NoPython
+        New-Tool 'csa-skilljar' "$CsaPythonPreferred.2"
+        @(Get-CsaToolRepairs) | Should -Be 'csa-zendesk: the Python it runs on is gone'
+    }
+
+    It 'goes on when that Python is on a drive that is not there' {
+        $ErrorActionPreference = 'Stop'   # as the installers have it
+        $drive = 'Q', 'X', 'Y', 'Z', 'W' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+        New-Tool 'csa-zendesk' "$CsaPythonPreferred.2"
+        Set-Content -LiteralPath (Join-Path $script:Root 'csa-zendesk\pyvenv.cfg') -Value "home = ${drive}:\py`nversion_info = $CsaPythonPreferred.2"
+        New-Tool 'csa-skilljar' '3.9.1'
+        @(Get-CsaToolRepairs) | Should -Contain 'csa-zendesk: the Python it runs on is gone'
+        @(Get-CsaToolRepairs) | Should -Contain 'csa-skilljar: it is Python 3.9'
     }
 
     It 'goes on when a file cannot be read' {

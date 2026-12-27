@@ -187,7 +187,15 @@ Describe '<_>: a password in an address' -ForEach @('windows-ai-tools.ps1', 'win
         foreach ($case in @(
             @("fatal: 'https://user:hunter2@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30", "fatal: 'https://user:<redacted>@mirror.example/a.git/': ssh://git@github.com:22/a at 10:30"),
             @('https://user:hunter2-access_token=1@mirror.example/a', 'https://user:<redacted>@mirror.example/a'),
-            @('https://mirror.example:8443?owner=dev@example.org', 'https://mirror.example:8443?owner=dev@example.org')
+            @('https://mirror.example:8443?owner=dev@example.org', 'https://mirror.example:8443?owner=dev@example.org'),
+            @("fatal: unable to access 'https://demo-token@mirror.example/r.git/': 403", "fatal: unable to access 'https://<redacted>@mirror.example/r.git/': 403"),
+            @("http://demo-token:@mirror.example/r and https://demo-token:x-oauth-basic@github.com/o/r", "http://<redacted>:@mirror.example/r and https://<redacted>:<redacted>@github.com/o/r"),
+            @("https://git@github.com/o/r https://github.com/o/r/@v1 ssh://deploy@mirror.example/r", "https://git@github.com/o/r https://github.com/o/r/@v1 ssh://deploy@mirror.example/r"),
+            @("https://registry.npmjs.org/@openai/codex for dev@example.org", "https://registry.npmjs.org/@openai/codex for dev@example.org"),
+            @("HTTPS://demo-token@mirror.example/r HTTP://demo-token:X-OAUTH-BASIC@mirror.example/r", "HTTPS://<redacted>@mirror.example/r HTTP://<redacted>:<redacted>@mirror.example/r"),
+            @("https://git/@scope/pkg https://example.com,dev@example.org", "https://git/@scope/pkg https://example.com,dev@example.org"),
+            @("['https://example.com','dev@example.org']", "['https://example.com','dev@example.org']"),
+            @('["https://example.com","dev@example.org"]', '["https://example.com","dev@example.org"]')
         )) {
             $out = $case[0]
             foreach ($pattern in $CsaSecretPatterns) { $out = [regex]::Replace($out, $pattern, '${keep}<redacted>', 'IgnoreCase') }
