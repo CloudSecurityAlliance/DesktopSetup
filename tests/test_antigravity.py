@@ -58,6 +58,7 @@ codesign() { say "codesign $*"; [[ "@@SIGNED@@" == yes ]]; }
 curl() {
   say "download $*"
   case "@@MODE@@" in
+    half) echo 'mkdir -p "$HOME/.local/bin"; echo half > "$HOME/.local/bin/agy"; exit 1' ;;
     offline) return 6 ;;
     nothing) echo ':' ;;
     works) echo 'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\necho \"agy \$*\" >> \"\$HOME/log\"\n" > "$HOME/.local/bin/agy"; chmod +x "$HOME/.local/bin/agy"' ;;
@@ -79,7 +80,7 @@ def extract(script: str, name: str) -> str:
 
 def run(script: str, call: str, mode: str = "works", signed: bool = True, there: bool = False) -> tuple[int, str, bool]:
     """(exit code, the log, whether agy is there afterwards)."""
-    functions = extract(script, "agy_signed_by_google") + "\n" + extract(script, call)
+    functions = extract(script, "agy_signed_by_google") + "\n" + extract(script, "agy_keep_if_signed") + "\n" + extract(script, call)
     with tempfile.TemporaryDirectory(prefix="csa-agy-") as work:
         home = pathlib.Path(work)
         text = DRIVER
@@ -111,7 +112,12 @@ def main() -> int:
     check("https://antigravity.google/cli/install.sh" in log, "it comes from Google's address", log)
     check('certificate leaf[subject.OU] = "EQHXZ8M8AV"' in log and "--verify --strict" in log, "codesign is asked for Google's team", log)
     rc, log, there = got = run(ai, "install_antigravity", signed=False)
-    check(rc == 0 and not there and "not signed by Google" in log and "todo 20" not in log, "not signed by Google: removed, and it says so", got)
+    check(rc == 0 and not there and "not signed by Google" in log and "todo 20" not in log, "not signed by Google: set aside, and it says so", got)
+    rc, log, there = got = run(ai, "install_antigravity", mode="half", signed=False)
+    check(rc == 0 and not there and "Tell CSA IT" in log, "the script fails and leaves an unsigned file: set aside too", got)
+    rc, log, there = got = run(ai, "install_antigravity", there=True, signed=False)
+    check(rc == 0 and not there and "agy " not in log.replace("/agy", "") .split("warn")[0] and "Tell CSA IT" in log,
+          "already there and not signed by Google: set aside, never run", got)
     for mode in ("offline", "nothing"):
         rc, log, there = got = run(ai, "install_antigravity", mode=mode)
         check(rc == 0 and not there and "todo 43: Run this script again" in log, f"{mode}: the run carries on, with a to-do", got)
@@ -120,10 +126,11 @@ def main() -> int:
 
     print("\nupdate_antigravity")
     rc, log, there = got = run(up, "update_antigravity", there=True)
-    check(rc == 0 and "agy update" in log and log.index("agy update") < log.index("codesign") and "warn" not in log,
-          "updated, then checked", got)
+    order = [line.split()[0] for line in log.splitlines()]
+    check(rc == 0 and order == ["codesign", "agy", "codesign"], "checked, updated, then checked again", got)
     rc, log, there = got = run(up, "update_antigravity", there=True, signed=False)
-    check(rc == 0 and there and "Don't run it" in log, "no longer signed by Google: it says not to run it, and leaves it", got)
+    check(rc == 0 and not there and "Don't run it" in log and "agy update" not in log,
+          "not signed by Google: set aside, and never run", got)
     rc, log, there = got = run(up, "update_antigravity")
     check(rc == 0 and log == "", "not installed: nothing happens", got)
     print(f"\nFAIL: {failures} check(s) failed" if failures else "\nall Antigravity CLI checks passed")

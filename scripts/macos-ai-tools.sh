@@ -33,7 +33,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T08:24Z"
+SCRIPT_VERSION="2026-12-27T08:31Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -1012,7 +1012,7 @@ preflight() {
 
   # Antigravity CLI, which replaces the Gemini CLI on new machines (#167)
   if has_command agy; then
-    echo "  Antigravity CLI ... installed ($(get_version agy --version)); updates itself"
+    echo "  Antigravity CLI ... installed; updates itself"
   else
     echo "  Antigravity CLI ... install with Google's install script, then check Google's signature"
   fi
@@ -3070,23 +3070,36 @@ install_codex() {
 agy_signed_by_google() {
   codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$1" >/dev/null 2>&1
 }
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+agy_keep_if_signed() {
+  if agy_signed_by_google "$1"; then return 0; fi
+  chmod a-x "$1" 2>/dev/null || true
+  mv -f "$1" "$1.not-signed-by-google" 2>/dev/null || rm -f "$1"
+  warn "Antigravity CLI is not signed by Google, so it was set aside as $1.not-signed-by-google. Don't run it; tell CSA IT"
+  return 1
+}
 
 install_antigravity() {
-  local agy="$HOME/.local/bin/agy"
+  local agy="$HOME/.local/bin/agy" todo="Tell CSA IT: this computer had an Antigravity CLI that Google did not sign. It was set aside"
+  if [[ -e "$agy" ]] && ! agy_keep_if_signed "$agy"; then
+    csa_todo_add 43 "$todo" - - || true
+    return 0
+  fi
   if has_command agy || [[ -x "$agy" ]]; then
     info "Antigravity CLI already installed; skipping (it updates itself)"
     return 0
   fi
   info "Installing Antigravity CLI (Google's install script)"
-  if ! curl -fsSL https://antigravity.google/cli/install.sh | bash || [[ ! -x "$agy" ]]; then
-    warn "Failed to install Antigravity CLI"
-    csa_todo_add 43 "Run this script again: Antigravity CLI could not be installed" - - || true
+  local ok=1
+  curl -fsSL https://antigravity.google/cli/install.sh | bash || ok=""
+  # Checked first, whatever the script said: a failure can still have left a file.
+  if [[ -e "$agy" ]] && ! agy_keep_if_signed "$agy"; then
+    csa_todo_add 43 "$todo" - - || true
     return 0
   fi
-  if ! agy_signed_by_google "$agy"; then
-    rm -f "$agy"
-    warn "Antigravity CLI was removed: the file that arrived is not signed by Google"
-    csa_todo_add 43 "Tell CSA IT: the Antigravity CLI download was not signed by Google, so it was removed" - - || true
+  if [[ -z "$ok" || ! -x "$agy" ]]; then
+    warn "Failed to install Antigravity CLI"
+    csa_todo_add 43 "Run this script again: Antigravity CLI could not be installed" - - || true
     return 0
   fi
   export PATH="$HOME/.local/bin:$PATH"

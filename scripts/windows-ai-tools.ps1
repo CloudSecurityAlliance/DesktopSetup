@@ -24,7 +24,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T08:24Z"
+$ScriptVersion = "2026-12-27T08:31Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Plugin marketplaces to register with Claude Code. Each entry is an
@@ -294,8 +294,7 @@ function Write-CsaStateSnapshot {
     foreach ($t in @(
         @('git', @('--version')), @('gh', @('--version')), @('python', @('--version')),
         @('node', @('--version')), @('npm', @('--version')), @('uv', @('--version')),
-        @('claude', @('--version')), @('codex', @('--version')), @('gemini', @('--version')),
-        @('agy', @('--version'))
+        @('claude', @('--version')), @('codex', @('--version')), @('gemini', @('--version'))
     )) {
         $v = Get-ToolVersion $t[0] $t[1]
         Write-CsaLog ("  tool {0,-8} {1}" -f $t[0], $(if ($v) { $v } else { '<absent>' })) 'state'
@@ -1258,8 +1257,7 @@ function Show-Preflight {
 
     # Antigravity CLI, which replaces the Gemini CLI on new machines (#167)
     if (Has-Command agy) {
-        $agyVer = Get-ToolVersion agy '--version'
-        Write-Host "  Antigravity CLI ... installed ($agyVer); updates itself"
+        Write-Host "  Antigravity CLI ... installed; updates itself"
     } else {
         Write-Host "  Antigravity CLI ... install with Google's install script, then check Google's signature"
     }
@@ -2331,6 +2329,15 @@ function Test-AgySignedByGoogle {
     $parts = $dn.Decode([System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseNewLines) -split "`r?`n"
     return $parts -ccontains 'O=Google LLC'
 }
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+function Test-AgyOrSetAside {
+    param([string]$Path)
+    if (Test-AgySignedByGoogle $Path) { return $true }
+    try { Move-Item -LiteralPath $Path -Destination "$Path.not-signed-by-google" -Force -ErrorAction Stop }
+    catch { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    Write-Warn "Antigravity CLI is not signed by Google, so it was set aside as $Path.not-signed-by-google. Don't run it; tell CSA IT"
+    return $false
+}
 
 # Runs Google's install script and returns its exit code. As a file, not through `iex`: there, it leaves
 # its 320 MB download behind in %LOCALAPPDATA%\antigravity\staging. Its exit code says nothing about PATH.
@@ -2350,20 +2357,25 @@ function Invoke-AgyInstaller {
 
 function Install-Antigravity {
     $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+    $todo = "Tell CSA IT: this computer had an Antigravity CLI that Google did not sign. It was set aside"
+    if ((Test-Path -LiteralPath $agy) -and -not (Test-AgyOrSetAside $agy)) {
+        $null = Add-CsaTodo 43 $todo
+        return
+    }
     if ((Has-Command agy) -or (Test-Path -LiteralPath $agy)) {
         Write-Info "Antigravity CLI already installed; skipping (it updates itself)"
         return
     }
     Write-Info "Installing Antigravity CLI (Google's install script)"
-    if ((Invoke-AgyInstaller) -ne 0 -or -not (Test-Path -LiteralPath $agy)) {
-        Write-Warn "Failed to install Antigravity CLI"
-        $null = Add-CsaTodo 43 "Run this script again: Antigravity CLI could not be installed"
+    $code = Invoke-AgyInstaller
+    # Checked first, whatever the script said: a failure can still have left a file.
+    if ((Test-Path -LiteralPath $agy) -and -not (Test-AgyOrSetAside $agy)) {
+        $null = Add-CsaTodo 43 $todo
         return
     }
-    if (-not (Test-AgySignedByGoogle $agy)) {
-        Remove-Item -LiteralPath $agy -Force
-        Write-Warn "Antigravity CLI was removed: the file that arrived is not signed by Google"
-        $null = Add-CsaTodo 43 "Tell CSA IT: the Antigravity CLI download was not signed by Google, so it was removed"
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $agy)) {
+        Write-Warn "Failed to install Antigravity CLI"
+        $null = Add-CsaTodo 43 "Run this script again: Antigravity CLI could not be installed"
         return
     }
     Refresh-Path

@@ -302,6 +302,6 @@ the one independent proof of who made it.
 - *The `agy` inside Gemini.app.* It lags, is macOS only, and sits in a signed bundle.
 
 **Consequences.** Google's script runs `agy install` before our check can, so a bad file would run once
-before it is removed. `agy install` adds its folder to every shell profile, and macOS offers no way to
+before it is set aside. Our own scripts run `agy` only after the check. `agy install` adds its folder to every shell profile, and macOS offers no way to
 turn that off. The CSA MCP servers are not registered with `agy` by this change: that is CSA-Plugins'
 setup scripts.

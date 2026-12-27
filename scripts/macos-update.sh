@@ -21,7 +21,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2026-12-27T08:24Z"
+SCRIPT_VERSION="2026-12-27T08:31Z"
 
 # ── CSA plugin marketplaces ─────────────────────────────────────────
 # Each update run will add any entries from this list that aren't yet
@@ -1811,16 +1811,23 @@ update_claude_code() {
 agy_signed_by_google() {
   codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$1" >/dev/null 2>&1
 }
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+agy_keep_if_signed() {
+  if agy_signed_by_google "$1"; then return 0; fi
+  chmod a-x "$1" 2>/dev/null || true
+  mv -f "$1" "$1.not-signed-by-google" 2>/dev/null || rm -f "$1"
+  warn "Antigravity CLI is not signed by Google, so it was set aside as $1.not-signed-by-google. Don't run it; tell CSA IT"
+  return 1
+}
 
 update_antigravity() {
   local agy="$HOME/.local/bin/agy"
   if [[ ! -x "$agy" ]]; then return 0; fi
 
   info "Updating Antigravity CLI"
+  if ! agy_keep_if_signed "$agy"; then return 0; fi
   "$agy" update </dev/null || warn "agy update failed; continuing"
-  if ! agy_signed_by_google "$agy"; then
-    warn "Antigravity CLI is not signed by Google. Don't run it: delete $agy and tell CSA IT"
-  fi
+  agy_keep_if_signed "$agy" || true
 }
 
 # ── Plugin marketplaces ─────────────────────────────────────────────

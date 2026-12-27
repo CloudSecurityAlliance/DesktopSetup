@@ -22,7 +22,7 @@ BeforeAll {
 Describe 'windows-ai-tools.ps1: installing Antigravity CLI' {
     BeforeAll {
         # Invoke-AgyInstaller is left out on purpose: it is the one that downloads and runs Google's script.
-        foreach ($code in (Get-Functions 'windows-ai-tools.ps1' @('Install-Antigravity', 'Test-AgySignedByGoogle'))) { . ([scriptblock]::Create($code)) }
+        foreach ($code in (Get-Functions 'windows-ai-tools.ps1' @('Install-Antigravity', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside'))) { . ([scriptblock]::Create($code)) }
         function Invoke-AgyInstaller { throw 'not mocked' }
         function Has-Command { param($Name) $false }
         function Write-Info { param($Message) }
@@ -49,8 +49,10 @@ Describe 'windows-ai-tools.ps1: installing Antigravity CLI' {
         Should -Invoke Add-UserPathFolder -Times 1 -Exactly -ParameterFilter { $Folder -eq (Split-Path $agy) }
         Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter { $Order -eq 20 -and $Title -match 'CSA Google account' -and $Title -match "Don't use a personal account" }
     }
-    It 'removes a copy somebody else signed, and says so' {
+    It 'sets aside a copy somebody else signed, and says so, when Google''s script <Why>' -ForEach @(@{ Why = 'succeeds'; Code = 0 }, @{ Why = 'fails'; Code = 1 }) {
+        Mock Invoke-AgyInstaller { New-Agy; $Code }
         Install-Antigravity   # the real check, on Windows' own curl.exe
+        Test-Path "$agy.not-signed-by-google" | Should -BeTrue
         Test-Path $agy | Should -BeFalse
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match 'not signed by Google' }
         Should -Invoke Add-CsaTodo -Times 0 -Exactly -ParameterFilter { $Order -eq 20 }
@@ -61,16 +63,25 @@ Describe 'windows-ai-tools.ps1: installing Antigravity CLI' {
         { Install-Antigravity } | Should -Not -Throw
         Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter { $Order -eq 43 -and $Title -match 'could not be installed' }
     }
-    It 'leaves a copy that is already there alone' {
+    It 'sets aside a copy that is already there and not signed by Google, and installs nothing' {
         New-Agy
         Install-Antigravity
+        Test-Path $agy | Should -BeFalse
+        Should -Invoke Invoke-AgyInstaller -Times 0 -Exactly
+        Should -Invoke Add-CsaTodo -Times 1 -Exactly -ParameterFilter { $Title -match 'Tell CSA IT' }
+    }
+    It 'leaves a signed copy that is already there alone' {
+        Mock Test-AgySignedByGoogle { $true }
+        New-Agy
+        Install-Antigravity
+        Test-Path $agy | Should -BeTrue
         Should -Invoke Invoke-AgyInstaller -Times 0 -Exactly
     }
 }
 
 Describe 'windows-update.ps1: updating Antigravity CLI' {
     BeforeAll {
-        foreach ($code in (Get-Functions 'windows-update.ps1' @('Update-Antigravity', 'Test-AgySignedByGoogle'))) { . ([scriptblock]::Create($code)) }
+        foreach ($code in (Get-Functions 'windows-update.ps1' @('Update-Antigravity', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside'))) { . ([scriptblock]::Create($code)) }
         function Write-Info { param($Message) }
         function Write-Warn { param($Message) }
         function Invoke-NativeShow { param($Call) }
@@ -83,11 +94,20 @@ Describe 'windows-update.ps1: updating Antigravity CLI' {
         Update-Antigravity
         Should -Invoke Invoke-NativeShow -Times 0 -Exactly
     }
-    It 'says not to run a copy that Google did not sign, and leaves it there' {
+    It 'sets aside a copy that Google did not sign, and never runs it' {
         New-Agy
         Update-Antigravity
         Should -Invoke Write-Warn -Times 1 -Exactly -ParameterFilter { $Message -match "Don't run it" }
-        Test-Path $agy | Should -BeTrue
+        Test-Path $agy | Should -BeFalse
+        Should -Invoke Invoke-NativeShow -Times 0 -Exactly
+    }
+    It 'sets it aside when the update brings one Google did not sign' {
+        New-Agy
+        $script:Asked = 0
+        Mock Test-AgySignedByGoogle { $script:Asked++; $script:Asked -eq 1 }
+        Update-Antigravity
+        Should -Invoke Invoke-NativeShow -Times 1 -Exactly
+        Test-Path $agy | Should -BeFalse
     }
     It 'says nothing more when Google signed it' {
         New-Agy

@@ -53,7 +53,7 @@ jobs:
           function Add-CsaTodo { param($Order, $Title) Write-Host "TODO $Order $Title"; $true }
           function Write-CsaNativeLog { }
           $CsaLog = $null
-          Import-Functions 'windows-ai-tools.ps1' 'Has-Command', 'Refresh-Path', 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Invoke-AgyInstaller', 'Add-UserPathFolder', 'Install-Antigravity'
+          Import-Functions 'windows-ai-tools.ps1' 'Has-Command', 'Refresh-Path', 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside', 'Invoke-AgyInstaller', 'Add-UserPathFolder', 'Install-Antigravity'
           $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
           if (Test-Path $agy) { throw 'agy is already here, so this would prove nothing' }
           $before = [Environment]::GetEnvironmentVariable('PATH', 'User')
@@ -71,7 +71,7 @@ jobs:
           if (Get-ChildItem $env:TEMP -Filter 'csa-agy-install-*') { throw "Google's script was left behind" }
           agy --version
           if ($LASTEXITCODE -ne 0) { throw 'agy does not run' }
-          Import-Functions 'windows-update.ps1' 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Update-Antigravity'
+          Import-Functions 'windows-update.ps1' 'Invoke-NativeShow', 'Test-AgySignedByGoogle', 'Test-AgyOrSetAside', 'Update-Antigravity'
           Update-Antigravity
           if ($script:Warned) { throw 'the update warned' }
           agy --version

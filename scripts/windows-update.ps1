@@ -18,7 +18,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "2026-12-27T08:24Z"
+$ScriptVersion = "2026-12-27T08:31Z"
 
 # ── Snapshot location ───────────────────────────────────────
 
@@ -1726,17 +1726,25 @@ function Test-AgySignedByGoogle {
     $parts = $dn.Decode([System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseNewLines) -split "`r?`n"
     return $parts -ccontains 'O=Google LLC'
 }
+# Anything else is given a name nothing runs. Asked before this script runs agy at all, --version included.
+function Test-AgyOrSetAside {
+    param([string]$Path)
+    if (Test-AgySignedByGoogle $Path) { return $true }
+    try { Move-Item -LiteralPath $Path -Destination "$Path.not-signed-by-google" -Force -ErrorAction Stop }
+    catch { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    Write-Warn "Antigravity CLI is not signed by Google, so it was set aside as $Path.not-signed-by-google. Don't run it; tell CSA IT"
+    return $false
+}
 
 function Update-Antigravity {
     $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
     if (-not (Test-Path -LiteralPath $agy)) { return }
 
     Write-Info "Updating Antigravity CLI"
+    if (-not (Test-AgyOrSetAside $agy)) { return }
     $null = Invoke-NativeShow { & $agy update }
     if ($LASTEXITCODE -ne 0) { Write-Warn "agy update failed; continuing" }
-    if (-not (Test-AgySignedByGoogle $agy)) {
-        Write-Warn "Antigravity CLI is not signed by Google. Don't run it: delete $agy and tell CSA IT"
-    }
+    $null = Test-AgyOrSetAside $agy
 }
 
 # ── Preflight ───────────────────────────────────────────────────────
